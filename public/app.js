@@ -1061,9 +1061,13 @@ function renderDashboard(){
         '<div class="section-title" style="margin-top:0;color:var(--warn)">Follow-ups due</div>' +
         dueList.slice(0,4).map(function(f){
           var inq = DB.inquiries.find(function(i){return i.id===f.inquiryId;});
-          return '<div class="linkrow" onclick="openInquiryDetail(\''+f.inquiryId+'\')">' +
-            '<span>'+esc(inq?inq.name:'Unknown')+' — '+esc(f.note||'Follow up')+'</span>' +
-            '<span style="color:var(--warn);font-weight:700;font-size:12px;">'+fmtDateTime(f.dueAt)+'</span></div>';
+          return '<div class="linkrow">' +
+            '<span style="cursor:pointer;flex:1;" onclick="openInquiryDetail(\''+f.inquiryId+'\')">'+esc(inq?inq.name:'Unknown')+' — '+esc(f.note||'Follow up')+
+              '<br><span style="color:var(--warn);font-weight:700;font-size:12px;">'+fmtDateTime(f.dueAt)+'</span></span>' +
+            '<span style="display:flex;gap:6px;">' +
+              '<button class="btn ghost sm" onclick="openFollowupForm(\''+f.inquiryId+'\',\''+f.id+'\',\'close\')">Edit</button>' +
+              '<button class="btn ghost sm" onclick="markFollowupDone(\''+f.id+'\',\''+f.inquiryId+'\',true)">Done</button>' +
+            '</span></div>';
         }).join('') +
       '</div>'
     ) : '') +
@@ -1337,25 +1341,37 @@ function renderInquiries(){
     btn.onclick = function(){ inquiryFilter = btn.dataset.f; renderInquiries(); };
   });
 }
+function followupTaskRow(f){
+  var inq = DB.inquiries.find(function(x){return x.id===f.inquiryId;});
+  var overdue = !f.done && new Date(f.dueAt).getTime() <= Date.now();
+  return '<div class="list-row"'+(f.done?' style="opacity:.6"':'')+'>' +
+    '<div class="avatar" style="cursor:pointer;" onclick="openInquiryDetail(\''+f.inquiryId+'\')">'+initials(inq?inq.name:'?')+'</div>' +
+    '<div class="row-main">' +
+      '<div class="row-title" style="cursor:pointer;" onclick="openInquiryDetail(\''+f.inquiryId+'\')">'+esc(inq?inq.name:'Unknown')+'</div>' +
+      (inq ? eventLinesHtml(inq) : '') +
+      '<div class="row-sub" style="cursor:pointer;white-space:normal;" onclick="openFollowupForm(\''+f.inquiryId+'\',\''+f.id+'\',\'close\')">'+
+        (f.done?'<s>':'')+esc(f.note||'Follow up')+(f.done?'</s>':'')+' · <span style="color:'+(overdue?'var(--bad)':'var(--ink-dim)')+';font-weight:'+(overdue?'700':'600')+'">'+fmtDateTime(f.dueAt)+'</span></div>' +
+    '</div>' +
+    '<div class="row-end" style="display:flex;flex-direction:column;gap:6px;align-items:flex-end;">' +
+      '<button class="btn ghost sm" onclick="openFollowupForm(\''+f.inquiryId+'\',\''+f.id+'\',\'close\')">Edit</button>' +
+      (f.done ? '' :
+        calButton(followupCalEvent(f, inq?inq.name:''), 'Calendar') +
+        '<button class="btn ghost sm" onclick="markFollowupDone(\''+f.id+'\',\''+f.inquiryId+'\',true)">Done</button>') +
+    '</div>' +
+  '</div>';
+}
+var showDoneFollowups = false;
+function toggleDoneFollowups(){ showDoneFollowups = !showDoneFollowups; renderInquiries(); }
 function renderFollowupTaskRows(){
   var due = DB.followups.filter(function(f){return !f.done;}).sort(byFollowupEventDate);
-  if(!due.length) return emptyState('No follow-ups pending', 'Set a reminder from an inquiry, or when creating a new one.');
-  return due.map(function(f){
-    var inq = DB.inquiries.find(function(x){return x.id===f.inquiryId;});
-    var overdue = new Date(f.dueAt).getTime() <= Date.now();
-    return '<div class="list-row">' +
-      '<div class="avatar" style="cursor:pointer;" onclick="openInquiryDetail(\''+f.inquiryId+'\')">'+initials(inq?inq.name:'?')+'</div>' +
-      '<div class="row-main" style="cursor:pointer;" onclick="openInquiryDetail(\''+f.inquiryId+'\')">' +
-        '<div class="row-title">'+esc(inq?inq.name:'Unknown')+'</div>' +
-        (inq ? eventLinesHtml(inq) : '') +
-        '<div class="row-sub">'+esc(f.note||'Follow up')+' · <span style="color:'+(overdue?'var(--bad)':'var(--ink-dim)')+';font-weight:'+(overdue?'700':'600')+'">'+fmtDateTime(f.dueAt)+'</span></div>' +
-      '</div>' +
-      '<div class="row-end" style="display:flex;flex-direction:column;gap:6px;align-items:flex-end;">' +
-        calButton(followupCalEvent(f, inq?inq.name:''), 'Calendar') +
-        '<button class="btn ghost sm" onclick="markFollowupDone(\''+f.id+'\',\''+f.inquiryId+'\',true)">Done</button>' +
-      '</div>' +
-    '</div>';
-  }).join('');
+  var done = DB.followups.filter(function(f){return f.done;}).sort(byFollowupEventDate);
+  var html = due.length ? due.map(followupTaskRow).join('')
+    : emptyState('No follow-ups pending', 'Set a reminder from an inquiry, or when creating a new one.');
+  if(done.length){
+    html += '<button class="btn ghost sm" style="width:100%;margin-top:10px;" onclick="toggleDoneFollowups()">'+(showDoneFollowups?'Hide':'Show')+' completed follow-ups ('+done.length+')</button>';
+    if(showDoneFollowups) html += done.map(followupTaskRow).join('');
+  }
+  return html;
 }
 function emptyState(title, sub){
   return '<div class="empty"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke-width="1.6"/><path d="M9 12h6M12 9v6" stroke-width="1.6" stroke-linecap="round"/></svg><p><b>'+esc(title)+'</b><br>'+esc(sub)+'</p></div>';
@@ -1619,8 +1635,8 @@ function editInquiry(id){ openInquiryForm(null, id); }
 function markFollowupDone(fid, inqId, refreshListOnly){
   var f = DB.followups.find(function(x){return x.id===fid;});
   if(!f) return;
-  f.done = true; saveData(); checkFollowupsDue(true);
-  if(refreshListOnly){ renderInquiries(); toast('Marked done'); }
+  f.done = true; syncFollowupStatus(f.inquiryId); saveData(); checkFollowupsDue(true);
+  if(refreshListOnly){ if(renderers[currentTab]) renderers[currentTab](); toast('Marked done'); }
   else { openInquiryDetail(inqId); }
 }
 function markInquiryLost(id){
@@ -1639,11 +1655,15 @@ function openFollowupForm(inquiryId, fid, backTo){
   var editing = fid ? DB.followups.find(function(x){return x.id===fid;}) : null;
   var defStr = editing ? localDateTimeStr(new Date(editing.dueAt)) : localDateTimeStr(new Date(Date.now()+24*3600000));
   var i0 = DB.inquiries.find(function(x){return x.id===inquiryId;});
+  // backTo: a booking id → back to that booking; 'close' → just close (opened from a list); else → the inquiry
   function back(){
+    syncFollowupStatus(inquiryId);
+    if(backTo==='close'){ closeSheet(); return; }
     if(backTo){ openBookingDetail(backTo); return; }
     openInquiryDetail(inquiryId);
   }
   var body =
+    (i0 ? '<div class="hint" style="margin-bottom:14px;">For <b>'+esc(i0.name)+'</b> · '+esc(i0.eventType||'')+' · '+fmtDate(i0.eventDate)+'</div>' : '') +
     '<div class="field"><label>Remind me on</label><input type="datetime-local" id="fuDate" value="'+defStr+'"></div>' +
     '<div class="field"><label>Note <span style="opacity:.6">(optional)</span></label><textarea id="fuNote" placeholder="e.g. Call back with revised quote">'+esc(editing?editing.note:'')+'</textarea></div>' +
     (editing ? '<div class="field"><label>Status</label>' + chips('fuDone', ['Pending','Done'], editing.done?'Done':'Pending') + '</div>' : '') +
@@ -1676,7 +1696,6 @@ function openFollowupForm(inquiryId, fid, backTo){
       if(!editing.done) delete notifiedIds[editing.id];
     } else {
       var i = DB.inquiries.find(function(x){return x.id===inquiryId;});
-      if(i && i.status==='open') i.status='followup';
       DB.followups.push({id:uid('FU'), inquiryId:inquiryId, dueAt:new Date(dt).toISOString(), note:note, done:false, createdAt:nowIso()});
       maybeAskNotifPermission();
     }
@@ -1691,6 +1710,14 @@ function openFollowupForm(inquiryId, fid, backTo){
         saveData(); back(); checkFollowupsDue(true); if(renderers[currentTab]) renderers[currentTab](); toast('Follow-up deleted');
       }});
   };
+}
+// An inquiry shows as "follow-up" while it has a pending reminder, and "open" once none are left.
+function syncFollowupStatus(inquiryId){
+  var i = DB.inquiries.find(function(x){return x.id===inquiryId;});
+  if(!i || (i.status!=='open' && i.status!=='followup')) return;
+  var pending = DB.followups.some(function(f){ return f.inquiryId===inquiryId && !f.done; });
+  var st = pending ? 'followup' : 'open';
+  if(i.status!==st){ i.status = st; saveData(); }
 }
 function maybeAskNotifPermission(){
   if(DB.settings.notifPermAsked) return;
@@ -2578,7 +2605,7 @@ function renderSearchResults(q){
     html += '<div class="section-title">Follow-ups ('+fuMatches.length+')</div><div class="card" style="padding:6px 10px;margin-bottom:14px;">' +
       fuMatches.map(function(f){
         var inq = DB.inquiries.find(function(i){return i.id===f.inquiryId;});
-        return searchResultRow(inq?initials(inq.name):'FU', (inq?inq.name:'Unknown inquiry')+' — '+(f.note||'Follow up'), fmtDateTime(f.dueAt), f.done?'cancelled':'followup', f.done?'done':'due', "openInquiryDetail('"+f.inquiryId+"')");
+        return searchResultRow(inq?initials(inq.name):'FU', (inq?inq.name:'Unknown inquiry')+' — '+(f.note||'Follow up'), fmtDateTime(f.dueAt), f.done?'cancelled':'followup', f.done?'done':'due', "openFollowupForm('"+f.inquiryId+"','"+f.id+"','close')");
       }).join('') + '</div>';
   }
   box.innerHTML = html;
@@ -3171,7 +3198,7 @@ function init(){
 // expose functions used by inline HTML handlers
 window.nav = nav; window.openInquiryForm = openInquiryForm; window.openInquiryDetail = openInquiryDetail;
 window.markFollowupDone = markFollowupDone; window.markInquiryLost = markInquiryLost;
-window.openFollowupForm = openFollowupForm; window.openConvertForm = openConvertForm;
+window.openFollowupForm = openFollowupForm; window.toggleDoneFollowups = toggleDoneFollowups; window.openConvertForm = openConvertForm;
 window.openBookingDetail = openBookingDetail; window.saveAllocation = saveAllocation;
 window.openPaymentForm = openPaymentForm; window.setBookingStatus = setBookingStatus; window.cancelBooking = cancelBooking;
 window.openResourceForm = openResourceForm; window.deleteResource = deleteResource;
