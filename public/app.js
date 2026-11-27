@@ -1355,7 +1355,8 @@ function followupTaskRow(f){
     '<div class="row-end" style="display:flex;flex-direction:column;gap:6px;align-items:flex-end;">' +
       '<button class="btn ghost sm" onclick="openFollowupForm(\''+f.inquiryId+'\',\''+f.id+'\',\'close\')">Edit</button>' +
       (f.done ? '' :
-        calButton(followupCalEvent(f, inq?inq.name:''), 'Calendar') +
+        calButton(followupCalEvent(f, inq?inq.name:''), usesGoogleCal() ? 'Add to cal' : 'Calendar') +
+        calEditButton(followupCalEvent(f, inq?inq.name:''), 'Edit in cal') +
         '<button class="btn ghost sm" onclick="markFollowupDone(\''+f.id+'\',\''+f.inquiryId+'\',true)">Done</button>') +
     '</div>' +
   '</div>';
@@ -1581,8 +1582,9 @@ function openInquiryDetail(id){
         return '<div class="linkrow">' +
           '<span style="cursor:pointer;flex:1;text-decoration:'+(f.done?'line-through':'none')+';opacity:'+(f.done?'.5':'1')+'" onclick="openFollowupForm(\''+id+'\',\''+f.id+'\')">'+esc(f.note||'Follow up')+' — '+fmtDateTime(f.dueAt)+' <span class="edit-ic" style="color:var(--primary);font-size:11.5px;">Edit</span></span>' +
           (!f.done ? (
-            '<span style="display:flex;gap:6px;">' +
-            calButton(followupCalEvent(f, i.name), 'Calendar') +
+            '<span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">' +
+            calButton(followupCalEvent(f, i.name), usesGoogleCal() ? 'Add to cal' : 'Calendar') +
+            calEditButton(followupCalEvent(f, i.name), 'Edit in cal') +
             '<button class="btn ghost sm" onclick="markFollowupDone(\''+f.id+'\',\''+id+'\')">Done</button>' +
             '</span>'
           ) : '') +
@@ -1667,7 +1669,9 @@ function openFollowupForm(inquiryId, fid, backTo){
     '<div class="field"><label>Remind me on</label><input type="datetime-local" id="fuDate" value="'+defStr+'"></div>' +
     '<div class="field"><label>Note <span style="opacity:.6">(optional)</span></label><textarea id="fuNote" placeholder="e.g. Call back with revised quote">'+esc(editing?editing.note:'')+'</textarea></div>' +
     (editing ? '<div class="field"><label>Status</label>' + chips('fuDone', ['Pending','Done'], editing.done?'Done':'Pending') + '</div>' : '') +
-    '<div id="fuCalLinkWrap" style="display:none;margin:-6px 0 14px;"><button type="button" class="btn ghost sm" id="fuCalLink">Add reminder to calendar</button></div>';
+    '<div id="fuCalLinkWrap" style="display:none;margin:-6px 0 14px;gap:8px;flex-wrap:wrap;"><button type="button" class="btn ghost sm" id="fuCalLink">Add reminder to calendar</button>' +
+      (usesGoogleCal() ? '<button type="button" class="btn ghost sm" id="fuCalEdit">Edit in Google Calendar</button>' : '') + '</div>' +
+    (editing && usesGoogleCal() ? '<div class="hint" style="margin:-6px 0 14px;">Changed the date? Use <b>Edit in Google Calendar</b> before saving to fix the old entry on '+fmtDateTime(editing.dueAt)+'.</div>' : '');
   var foot = editing ? '<div class="btnrow"><button class="btn danger" id="fuDelBtn">Delete</button><button class="btn primary" id="fuSaveBtn">Save changes</button></div>'
                      : '<button class="btn primary" id="fuSaveBtn">Save reminder</button>';
   openSheet(editing ? 'Edit Follow-up' : 'Set Follow-up', body, foot);
@@ -1679,7 +1683,10 @@ function openFollowupForm(inquiryId, fid, backTo){
     var note = document.getElementById('fuNote').value.trim();
     var ev = followupCalEvent({dueAt:new Date(at).toISOString(), note:note}, i0 ? i0.name : 'Inquiry');
     document.getElementById('fuCalLink').onclick = function(){ openCalendarEvent(ev); };
-    wrap.style.display = '';
+    var editBtn = document.getElementById('fuCalEdit');
+    // While editing, "Edit" goes to the day the reminder is saved on (where its existing entry is).
+    if(editBtn) editBtn.onclick = function(){ openGoogleDay(calEventDay(editing ? {start:new Date(editing.dueAt)} : ev)); };
+    wrap.style.display = 'flex';
   }
   document.getElementById('fuDate').addEventListener('input', syncFuCalLink);
   document.getElementById('fuDate').addEventListener('change', syncFuCalLink);
@@ -1901,6 +1908,36 @@ function calButton(ev, label, cls){
   return '<button type="button" class="'+(cls||'btn ghost sm')+'" onclick="openCalendar(\''+key+'\')">'+esc(label)+'</button>';
 }
 function openCalendar(key){ if(CAL_PENDING[key]) openCalendarEvent(CAL_PENDING[key]); }
+
+/* ---- "Edit in Google Calendar": Google's links can't open one particular existing entry, so this
+   opens Google Calendar (in the account from More → Calendar) on the day the entry is on; tap it there
+   to change or delete it. Not shown when the method is the phone-calendar (.ics) file. ---- */
+function usesGoogleCal(){ return ((DB.settings.calendar||{}).method || 'google') !== 'ics'; }
+// The calendar day an event falls on, in the calendar's timezone.
+function calEventDay(ev){
+  if(ev.date && !ev.start) return ev.date;
+  var tz = (DB.settings.calendar||{}).timezone || browserTz();
+  try{
+    var parts = new Intl.DateTimeFormat('en-CA',{timeZone:tz, year:'numeric', month:'2-digit', day:'2-digit'}).formatToParts(ev.start);
+    var m = {}; parts.forEach(function(p){ m[p.type] = p.value; });
+    return m.year+'-'+m.month+'-'+m.day;
+  }catch(e){ return localDateTimeStr(ev.start).slice(0,10); }
+}
+function googleDayUrl(dateStr){
+  var cal = DB.settings.calendar || {};
+  var d = String(dateStr||todayStr()).split('-');
+  var url = 'https://calendar.google.com/calendar/r/day/'+Number(d[0])+'/'+Number(d[1])+'/'+Number(d[2]);
+  if(cal.account) url += '?authuser='+encodeURIComponent(cal.account);
+  return url;
+}
+function openGoogleDay(dateStr){
+  window.open(googleDayUrl(dateStr), '_blank', 'noopener');
+  toast('Opening Google Calendar on '+fmtDate(dateStr)+' — tap the entry to edit or delete it');
+}
+function calEditButton(ev, label, cls){
+  if(!usesGoogleCal()) return '';
+  return '<button type="button" class="'+(cls||'btn ghost sm')+'" onclick="openGoogleDay(\''+calEventDay(ev)+'\')">'+esc(label||'Edit in Google Calendar')+'</button>';
+}
 function openCalendarEvent(ev){
   var method = (DB.settings.calendar||{}).method || 'google';
   if(method==='ics'){
@@ -2020,7 +2057,8 @@ function openBookingDetail(id){
       '<div class="kv"><span class="k">Balance due</span><span class="v" style="color:'+(due>0?'var(--warn)':'var(--good)')+'">'+fmtMoney(due)+'</span></div>' +
       (b.notes ? '<div class="kv"><span class="k">Notes</span><span class="v" style="text-align:right;max-width:60%;">'+esc(b.notes)+'</span></div>' : '') +
     '</div>' +
-    '<div style="margin-bottom:14px;">'+calButton(bookingCalEvent(b), calLabel()+(b.calendarAdded?' again':''), 'btn ghost')+
+    '<div style="margin-bottom:14px;display:flex;flex-direction:column;gap:8px;">'+calButton(bookingCalEvent(b), calLabel()+(b.calendarAdded?' again':''), 'btn ghost')+
+      calEditButton(bookingCalEvent(b), 'Edit in Google Calendar ('+fmtDateShort(b.eventDate)+')', 'btn ghost')+
       (b.startTime ? '' : '<div class="hint" style="margin-top:6px;">No start time set, so this goes in as an all-day event. Tap Edit (top right) to add a time.</div>')+'</div>' +
     '<div class="section-title">Timeline <span style="opacity:.6;text-transform:none;font-weight:600;">— tap an entry to edit</span></div>' +
     '<div class="card" style="margin-bottom:14px;">'+timeline+'</div>' +
@@ -2076,7 +2114,8 @@ function openBookingEditForm(id){
     '<div class="hint" style="margin:-8px 0 14px;">Before discounts. Payments and discounts are edited from their own sections on the booking.</div>' +
     '<div class="field"><label>Status</label>' + chips('beStatus', ['Confirmed','Completed','Cancelled'], b.status.charAt(0).toUpperCase()+b.status.slice(1)) + '</div>' +
     '<div class="field"><label>Notes <span style="opacity:.6">(optional)</span></label><textarea id="beNotes">'+esc(b.notes||'')+'</textarea></div>' +
-    (b.calendarAdded ? '<div class="hint" style="margin-bottom:10px;">Already added to your calendar? After changing the date or time, update or delete the old calendar entry and add it again.</div>' : '');
+    (b.calendarAdded ? '<div class="hint" style="margin-bottom:10px;">Already added to your calendar? After changing the date or time, update or delete the old calendar entry'+(usesGoogleCal()?' (the button below opens Google Calendar on '+fmtDate(b.eventDate)+')':'')+'.</div>' +
+      calEditButton({date:b.eventDate}, 'Edit entry on '+fmtDateShort(b.eventDate)+' in Google Calendar', 'btn ghost sm') : '');
   openSheet(hasPayment(b) ? 'Edit Booking' : 'Edit Quote', body, '<button class="btn primary" id="beSave">Save changes</button>');
   if(etOther) document.getElementById('beEventTypeOther').value = etOther;
   wireChips('beEventType', false, function(){});
@@ -3198,7 +3237,7 @@ function init(){
 // expose functions used by inline HTML handlers
 window.nav = nav; window.openInquiryForm = openInquiryForm; window.openInquiryDetail = openInquiryDetail;
 window.markFollowupDone = markFollowupDone; window.markInquiryLost = markInquiryLost;
-window.openFollowupForm = openFollowupForm; window.toggleDoneFollowups = toggleDoneFollowups; window.openConvertForm = openConvertForm;
+window.openFollowupForm = openFollowupForm; window.openGoogleDay = openGoogleDay; window.toggleDoneFollowups = toggleDoneFollowups; window.openConvertForm = openConvertForm;
 window.openBookingDetail = openBookingDetail; window.saveAllocation = saveAllocation;
 window.openPaymentForm = openPaymentForm; window.setBookingStatus = setBookingStatus; window.cancelBooking = cancelBooking;
 window.openResourceForm = openResourceForm; window.deleteResource = deleteResource;
