@@ -945,6 +945,45 @@ function chipValueWithOther(chipId, inputId, triggerValues){
   return val;
 }
 
+/* ---- Client name: type it, or pick someone from the phone's contacts.
+   The contact picker is a browser feature (Chrome on Android has it; Safari on iPhone doesn't yet), so the
+   button only appears where it works. Picking fills name, phone, alternate number and email; you can
+   still edit everything afterwards. ---- */
+function canPickContacts(){ return !!(navigator.contacts && navigator.contacts.select && window.ContactsManager); }
+function isIOS(){ return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1); }
+function clientNameFieldHtml(pfx, name){
+  return '<div class="field"><label style="display:flex;align-items:center;justify-content:space-between;gap:8px;">Client name' +
+      (canPickContacts() ? '<button type="button" class="btn ghost sm" id="'+pfx+'PickContact" style="text-transform:none;letter-spacing:0;">📇 From contacts</button>' : '') +
+    '</label>' +
+    '<input type="text" id="'+pfx+'Name" placeholder="Full name — type it'+(canPickContacts()?' or pick from contacts':'')+'" value="'+esc(name||'')+'" autocomplete="off">' +
+    (!canPickContacts() && isIOS() ? '<div class="hint" style="margin-top:6px;">On iPhone you can fill this from a contact: tap the box, tap it again (or hold), then <b>AutoFill → Contacts</b>.</div>' : '') +
+  '</div>';
+}
+function cleanPhone(t){ return String(t||'').replace(/[^\d+]/g,'').replace(/^00/,'+'); }
+function wireContactPicker(pfx){
+  var btn = document.getElementById(pfx+'PickContact');
+  if(!btn) return;
+  btn.onclick = function(){
+    var want = ['name','tel','email'];
+    var go = function(props){
+      return navigator.contacts.select(props, {multiple:false}).then(function(list){
+        var c = list && list[0]; if(!c) return;
+        var set = function(id, v){ var el = document.getElementById(id); if(el && v){ el.value = v; el.dispatchEvent(new Event('input', {bubbles:true})); } };
+        set(pfx+'Name', (c.name||[])[0]);
+        var tels = (c.tel||[]).map(cleanPhone).filter(Boolean);
+        set(pfx+'Phone', tels[0]);
+        var alt = document.getElementById(pfx+'AltPhone');
+        if(alt && tels[1] && !alt.value.trim()) set(pfx+'AltPhone', tels[1]);
+        set(pfx+'Email', (c.email||[])[0]);
+        toast('Filled from contacts — check and edit if needed');
+      });
+    };
+    (navigator.contacts.getProperties ? navigator.contacts.getProperties() : Promise.resolve(want))
+      .then(function(avail){ return go(want.filter(function(p){ return avail.indexOf(p)>-1; })); })
+      .catch(function(){ toast('Couldn\'t open contacts — type the details instead'); });
+  };
+}
+
 /* ---- Location picker: type a few letters, pick a Chennai locality and its area fills in.
    "Other" switches to free text for both the location and the area. ---- */
 function findLoc(name){
@@ -1570,7 +1609,7 @@ function openInquiryForm(prefill, editId){
   if(etSel===null) etSel = 'Other'; if(chSel===null) chSel = 'Others';
   var body =
     '<div class="field"><label>Inquiry date</label><input type="date" id="fInqDate" value="'+f.inquiryDate+'"></div>' +
-    '<div class="field"><label>Client name</label><input type="text" id="fName" placeholder="Full name" value="'+esc(f.name)+'"></div>' +
+    clientNameFieldHtml('f', f.name) +
     '<div class="field"><label>Phone</label><input type="tel" id="fPhone" placeholder="10-digit mobile" value="'+esc(f.phone)+'"></div>' +
     '<div class="field"><label>Alternate contact <span style="opacity:.6">(optional)</span></label><input type="tel" id="fAltPhone" value="'+esc(f.altPhone)+'"></div>' +
     '<div class="field"><label>Email <span style="opacity:.6">(optional)</span></label><input type="text" id="fEmail" placeholder="name@example.com" value="'+esc(f.email)+'"></div>' +
@@ -1595,6 +1634,7 @@ function openInquiryForm(prefill, editId){
   if(etOther) document.getElementById('fEventTypeOther').value = etOther;
   if(chOther) document.getElementById('fChannelOther').value = chOther;
   wireLocationPicker('f');
+  wireContactPicker('f');
   wireChips('fEventType', false, function(){});
   wireOtherBox('fEventType', 'fEventTypeOther', ['Other']);
   wireChips('fChannel', false, function(){});
@@ -2248,7 +2288,7 @@ function openBookingEditForm(id){
   var etSel = EVENT_TYPES.indexOf(b.eventType)>-1 ? b.eventType : 'Other';
   var etOther = etSel==='Other' && b.eventType!=='Other' ? String(b.eventType||'').replace(/^Other:\s*/,'') : '';
   var body =
-    '<div class="field"><label>Client name</label><input type="text" id="beName" value="'+esc(b.name||'')+'"></div>' +
+    clientNameFieldHtml('be', b.name) +
     '<div class="field"><label>Phone</label><input type="tel" id="bePhone" value="'+esc(b.phone||'')+'"></div>' +
     '<div class="field"><label>Alternate contact <span style="opacity:.6">(optional)</span></label><input type="tel" id="beAltPhone" value="'+esc(b.altPhone||'')+'"></div>' +
     '<div class="field"><label>Event type</label>' + chips('beEventType', EVENT_TYPES, etSel) + otherBox('beEventTypeOther', 'Type the event type', etSel==='Other') + '</div>' +
@@ -2273,6 +2313,7 @@ function openBookingEditForm(id){
   wireOtherBox('beEventType', 'beEventTypeOther', ['Other']);
   wireChips('beStatus', false, function(){});
   wireLocationPicker('be');
+  wireContactPicker('be');
   function chk(){
     var d = document.getElementById('beDate').value, c = d ? findConflictingBooking(d, b.id) : null;
     document.getElementById('beConflict').innerHTML = c ? '<div class="modal warnbox" style="margin:0 0 16px;padding:11px 13px;">Already booked on '+fmtDate(d)+': <b>'+esc(c.name)+'</b>.</div>' : '';
