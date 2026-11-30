@@ -347,6 +347,16 @@
   .tools-scrim{position:fixed; inset:0; z-index:35; background:rgba(20,16,32,.35); display:none;}
   .tools-open .tools-scrim{display:block;}
 
+  /* pull to refresh */
+  .ptr{position:fixed; top:calc(60px + env(safe-area-inset-top,0px)); left:50%; transform:translate(-50%,-60px); opacity:0; z-index:30; pointer-events:none;
+    display:flex; align-items:center; gap:8px; background:var(--surface); color:var(--ink); border:1px solid var(--line); box-shadow:var(--shadow);
+    border-radius:999px; padding:8px 14px; font-size:13px; font-weight:700; transition:opacity .15s;}
+  .ptr i{width:16px; height:16px; border-radius:50%; border:2.5px solid var(--line); border-top-color:var(--primary); transition:transform .2s;}
+  .ptr.ready i{transform:rotate(180deg); border-color:var(--primary);}
+  .ptr.spin i{animation:ptrspin .7s linear infinite; border-color:var(--line); border-top-color:var(--primary);}
+  @keyframes ptrspin{to{transform:rotate(360deg);}}
+  .view{overscroll-behavior-y:contain;}
+  @media (min-width:1024px){ .ptr{left:calc(50% + 122px);} .collapsed .ptr{left:calc(50% + 36px);} }
   /* Home */
   .hello{margin:2px 2px 12px;}
   .hello h2{margin:0; font-size:20px;}
@@ -483,6 +493,7 @@
     </button>
   </div>
   </div>
+  <div class="ptr" id="ptr" aria-live="polite"><i></i><span>Pull to refresh</span></div>
   <div class="tools-scrim" onclick="closeDrawers()"></div>
   <aside class="tools" id="tools" aria-label="Quick actions"></aside>
 </div>

@@ -232,6 +232,71 @@ function refreshAfterDataSwap(){
   checkFollowupsDue(true);
 }
 
+/* ---- Refresh: save anything pending, then fetch the latest copy from the server and redraw.
+   Used by pull-to-refresh, Quick actions → Refresh, and when you come back to the app. ---- */
+var LAST_SYNC = Date.now(), REFRESHING = null;
+function refreshNow(quiet){
+  if(!DB || !ME) return Promise.resolve(false);
+  if(REFRESHING) return REFRESHING;
+  REFRESHING = flushSave().then(function(){ return loadWorkspace(); }).then(function(d){
+    REFRESHING = null; LAST_SYNC = Date.now();
+    if(d){ DB = d; }
+    renderSideNav(); renderSideMonth();
+    if(renderers[currentTab]) renderers[currentTab]();
+    renderHeaderTitle(); checkFollowupsDue(true); setSyncError('');
+    if(IS_ADMIN) loadAdminCounts();
+    if(navigator.serviceWorker && navigator.serviceWorker.getRegistration) navigator.serviceWorker.getRegistration().then(function(r){ if(r) r.update(); }).catch(function(){});
+    if(!quiet) toast('Up to date');
+    return true;
+  }).catch(function(){
+    REFRESHING = null;
+    if(!quiet) toast('Couldn\'t refresh — check your connection');
+    return false;
+  });
+  return REFRESHING;
+}
+// Coming back to the app after a minute or more: quietly fetch the latest (another device may have changed it).
+document.addEventListener('visibilitychange', function(){
+  if(document.visibilityState==='visible' && Date.now()-LAST_SYNC > 60000 && document.getElementById('sheetRoot').hidden) refreshNow(true);
+});
+
+// Pull down at the top of any screen to refresh. The page itself never scrolls (only the screen
+// under the top bar does), so the browser's own pull-to-refresh can't fire; this replaces it.
+function wirePullToRefresh(){
+  var ind = document.getElementById('ptr');
+  var TRIGGER = 70, startY = null, dy = 0, view = null;
+  function reset(){ ind.style.transform = 'translate(-50%,-60px)'; ind.style.opacity = '0'; ind.classList.remove('ready','spin'); }
+  document.querySelectorAll('.view').forEach(function(v){
+    v.addEventListener('touchstart', function(e){
+      if(REFRESHING || v.scrollTop > 0 || e.touches.length !== 1){ startY = null; return; }
+      startY = e.touches[0].clientY; dy = 0; view = v;
+    }, {passive:true});
+    v.addEventListener('touchmove', function(e){
+      if(startY===null || view!==v) return;
+      dy = e.touches[0].clientY - startY;
+      if(v.scrollTop > 0 || dy <= 0){ reset(); return; }
+      var pull = Math.min(dy*0.55, 110);
+      ind.style.transform = 'translate(-50%,'+(pull-40)+'px)'; ind.style.opacity = String(Math.min(pull/TRIGGER,1));
+      ind.classList.toggle('ready', dy*0.55 >= TRIGGER);
+      ind.querySelector('span').textContent = dy*0.55 >= TRIGGER ? 'Release to refresh' : 'Pull to refresh';
+    }, {passive:true});
+    v.addEventListener('touchend', function(){
+      if(startY===null) return;
+      var go = dy*0.55 >= TRIGGER && v.scrollTop <= 0;
+      startY = null;
+      if(!go){ reset(); return; }
+      ind.classList.add('spin'); ind.querySelector('span').textContent = 'Refreshing…';
+      ind.style.transform = 'translate(-50%,24px)'; ind.style.opacity = '1';
+      refreshNow(true).then(function(ok){
+        ind.querySelector('span').textContent = ok ? 'Up to date ✓' : 'Couldn\'t refresh';
+        ind.classList.remove('spin');
+        setTimeout(reset, 700);
+      });
+    }, {passive:true});
+  });
+  reset();
+}
+
 function seedSampleData(){
   var d = defaultData();
   d.resources = [
@@ -840,7 +905,8 @@ var QUICK_ACTIONS = [
   ['📊', 'Spend & profit summary', function(){ openSpendSummary(); }],
   ['🔍', 'Search everything', function(){ openSearchSheet(); }],
   ['📅', 'Calendar settings', function(){ nav('more'); setTimeout(function(){ var c = document.getElementById('calMethod'); if(c) c.scrollIntoView({block:'center'}); }, 60); }],
-  ['⬇️', 'Export my data to Excel', function(){ exportExcelBackup(); }]
+  ['⬇️', 'Export my data to Excel', function(){ exportExcelBackup(); }],
+  ['🔄', 'Refresh (get the latest)', function(){ refreshNow(); }]
 ];
 function openQuickActions(){
   var t = document.getElementById('tools');
@@ -3461,6 +3527,7 @@ function init(){
   if(STARTED) return;
   STARTED = true;
   renderAuthScreen('loading', {sub:'Signing you in…'});
+  wirePullToRefresh();
   window.addEventListener('focus', function(){ if(DB) checkFollowupsDue(false); });
   window.addEventListener('beforeunload', function(e){
     if(!SAVE_DIRTY && !SAVE_INFLIGHT) return;
@@ -3507,7 +3574,7 @@ window.fabAction = fabAction; window.editInquiry = editInquiry; window.openBooki
 window.openCalendar = openCalendar; window.testCalendar = testCalendar; window.saveCalendarSettings = saveCalendarSettings;
 window.openExpenseForm = openExpenseForm; window.openExpenseTypes = openExpenseTypes; window.removeExpenseType = removeExpenseType;
 window.openSpendSummary = openSpendSummary; window.openEventSpend = openEventSpend;
-window.openDiscountForm = openDiscountForm; window.toggleMenu = toggleMenu; window.closeDrawers = closeDrawers;
+window.openDiscountForm = openDiscountForm; window.refreshNow = refreshNow; window.toggleMenu = toggleMenu; window.closeDrawers = closeDrawers;
 window.openQuickActions = openQuickActions; window.openAllUsersBackup = openAllUsersBackup; window.downloadAllUsersBackup = downloadAllUsersBackup; window.reopenInquiry = reopenInquiry;
 
 document.addEventListener('DOMContentLoaded', init);
