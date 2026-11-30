@@ -214,7 +214,14 @@ function flushSave(){
 function renderHeaderTitle(){
   var who = VIEW_USER || ME;
   var org = who && who.orgName ? String(who.orgName).trim() : '';
-  document.getElementById('topBusinessName').textContent = org ? ('DJ Events - '+org) : ((DB && DB.settings.businessName) || 'ReY Events');
+  var title = org ? ('DJ Events - '+org) : ((DB && DB.settings.businessName) || 'ReY Events');
+  document.getElementById('topBusinessName').textContent = title;
+  var sb = document.getElementById('sideBizName'); if(sb) sb.textContent = title;
+  var ini = ME ? initials(ME.username) : '?';
+  var av = document.getElementById('topAvatar'); if(av){ av.textContent = ini; av.title = ME ? ME.username+' · account' : ''; }
+  var su = document.getElementById('sideUser');
+  if(su && ME) su.innerHTML = '<div class="avatar">'+esc(ini)+'</div><div class="su"><b>'+esc(ME.username)+(IS_ADMIN?' · admin':'')+'</b><span>'+esc(ME.email||'')+'</span><span>'+esc(title)+'</span></div>';
+  renderSideNav();
 }
 
 function refreshAfterDataSwap(){
@@ -514,6 +521,7 @@ function bootApp(){
     if(data) DB = data;
     else { DB = seedSampleData(); DB.settings.ownerName = ME.username; isNew = true; saveData(); }
     LAST_USER_ID = ME.id;
+    if(DB.settings.ui && window.AppTheme) AppTheme.apply(DB.settings.ui);
     hideAuth();
     renderHeaderTitle();
     updateClock();
@@ -531,7 +539,8 @@ function bootApp(){
 
 function updateClock(){
   var el = document.getElementById('topDate');
-  el.textContent = new Date().toLocaleDateString('en-IN',{weekday:'long', day:'numeric', month:'long'});
+  var label = (PAGE_LABELS[currentTab] || '');
+  el.textContent = label + ' · ' + new Date().toLocaleDateString('en-IN',{weekday:'short', day:'numeric', month:'short'});
 }
 
 /* ================================ ADMIN ================================ */
@@ -579,6 +588,9 @@ function loadAdminCounts(){
     var a = document.getElementById('admPendingCount'), b = document.getElementById('admReqCount');
     if(a) a.innerHTML = pending ? '<span class="badge pending">'+pending+' pending</span>' : '<span class="hint" style="margin:0">'+ADMIN_USERS.length+' users</span>';
     if(b) b.innerHTML = r.body.openRequests ? '<span class="badge open-req">'+r.body.openRequests+' open</span>' : '';
+    var sp = document.getElementById('sidePending'), sr = document.getElementById('sideReqs');
+    if(sp){ sp.textContent = pending; sp.hidden = !pending; }
+    if(sr){ sr.textContent = r.body.openRequests||0; sr.hidden = !r.body.openRequests; }
   });
 }
 
@@ -736,18 +748,127 @@ function openChangePassword(){
 var currentTab = 'dashboard';
 var renderers = {}; // tab -> render fn
 
+var PAGE_LABELS = {dashboard:'Home', inquiries:'Inquiries', bookings:'Bookings', expenses:'Expenses', resources:'Resources', more:'Settings & more'};
 function nav(tab){
   currentTab = tab;
   document.querySelectorAll('.view').forEach(function(v){ v.hidden = true; });
   document.getElementById('view-'+tab).hidden = false;
+  document.getElementById('view-'+tab).scrollTop = 0;
   document.querySelectorAll('.tab').forEach(function(t){ t.classList.toggle('active', t.dataset.tab===tab); });
+  document.querySelectorAll('#sideNav .nav-item[data-tab]').forEach(function(t){ t.classList.toggle('on', t.dataset.tab===tab); });
+  closeDrawers(); updateClock(); renderSideMonth();
   document.getElementById('fabBtn').style.display = (tab==='resources') ? 'none' : 'flex';
   document.getElementById('fabBtn').setAttribute('aria-label', tab==='expenses' ? 'New expense' : 'New inquiry');
   if(renderers[tab]) renderers[tab]();
 }
 
+/* ---------------- side menu, Quick actions, appearance ---------------- */
+var NAV_ICONS = {
+  dashboard:'<path d="M3 11l9-7 9 7M5 10v10h14V10" stroke-linecap="round" stroke-linejoin="round"/>',
+  inquiries:'<path d="M8 10h8M8 14h5M21 12a9 9 0 1 1-4.2-7.6L21 3l-1 4.8" stroke-linecap="round" stroke-linejoin="round"/>',
+  bookings:'<rect x="4" y="5" width="16" height="16" rx="2.5"/><path d="M4 10h16M9 3v4M15 3v4" stroke-linecap="round"/>',
+  expenses:'<rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18M16 14.5h2" stroke-linecap="round"/>',
+  resources:'<rect x="3" y="7" width="13" height="12" rx="2"/><path d="M16 11l5-3v10l-5-3" stroke-linejoin="round"/>',
+  more:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.8 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3.2 14H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3.2V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6" stroke-linecap="round"/>',
+  help:'<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5h.01" stroke-linecap="round"/>',
+  backup:'<path d="M12 3v12M7 10l5 5 5-5M4 17v3h16v-3" stroke-linecap="round" stroke-linejoin="round"/>'
+};
+function navItem(key, label, onclick, extra){
+  return '<button type="button" class="nav-item" '+(NAV_ICONS[key] && PAGE_LABELS[key] ? 'data-tab="'+key+'" ' : '')+'onclick="'+onclick+'" title="'+esc(label)+'">' +
+    '<svg viewBox="0 0 24 24">'+(NAV_ICONS[key]||'')+'</svg><span>'+esc(label)+'</span>'+(extra||'')+'</button>';
+}
+function renderSideNav(){
+  var el = document.getElementById('sideNav');
+  if(!el || !DB) return;
+  var due = getDueFollowups().length;
+  var html =
+    '<div class="nav-group">Overview</div>' + navItem('dashboard','Home',"nav('dashboard')") +
+    '<div class="nav-group">Work</div>' +
+      navItem('inquiries','Inquiries',"nav('inquiries')", '<i class="nb" id="sideInqDot"'+(due?'':' hidden')+'></i>') +
+      navItem('bookings','Bookings',"nav('bookings')") +
+    '<div class="nav-group">Money</div>' + navItem('expenses','Expenses',"nav('expenses')") +
+    '<div class="nav-group">Settings</div>' + navItem('resources','Resources',"nav('resources')") + navItem('more','Settings & more',"nav('more')");
+  if(IS_ADMIN){
+    html += '<div class="nav-group">Admin</div>' +
+      navItem('users','Users & approvals',"closeDrawers();openAdminUsers()", '<span class="nc" id="sidePending" hidden></span>') +
+      navItem('help','Help requests',"closeDrawers();openAdminRequests()", '<span class="nc" id="sideReqs" hidden></span>') +
+      navItem('backup','Backup of all users',"closeDrawers();openAllUsersBackup()");
+  }
+  el.innerHTML = html;
+  el.querySelectorAll('.nav-item[data-tab]').forEach(function(t){ t.classList.toggle('on', t.dataset.tab===currentTab); });
+  if(IS_ADMIN) loadAdminCounts();
+}
+// This month at a glance, in the side menu: events, what they're worth and how much is in.
+function monthTotals(){
+  var m = todayStr().slice(0,7);
+  var list = liveBookings().filter(function(b){ return (b.eventDate||'').slice(0,7)===m; });
+  var net = list.reduce(function(s,b){return s+bookingNet(b);},0);
+  var paid = list.reduce(function(s,b){return s+paidSoFarAll(b);},0);
+  return {m:m, count:list.length, net:net, paid:paid, due:Math.max(net-paid,0),
+    label:new Date(m+'-01T00:00:00').toLocaleDateString('en-IN',{month:'long', year:'numeric'})};
+}
+function renderSideMonth(){
+  var el = document.getElementById('sideMonth');
+  if(!el || !DB) return;
+  var t = monthTotals(), p = t.net ? Math.min(100, Math.round(t.paid/t.net*100)) : 0;
+  el.innerHTML = '<div class="sc-top"><span>📅 '+esc(t.label)+'</span><span class="sc-pill">'+t.count+' event'+(t.count===1?'':'s')+'</span></div>' +
+    '<div class="sc-big">'+fmtMoney(t.paid)+' <small>of '+fmtMoney(t.net)+'</small></div>' +
+    '<div class="sc-bar"><i style="width:'+p+'%"></i></div>' +
+    '<div class="sc-note">'+(t.count ? (t.due ? fmtMoney(t.due)+' still to collect' : 'All collected 🎉') : 'No events booked this month yet')+'</div>' +
+    '<button type="button" onclick="nav(\'bookings\')">Open bookings</button>';
+}
+function isDesktop(){ return window.matchMedia && matchMedia('(min-width:1024px)').matches; }
+function toggleMenu(){
+  var app = document.getElementById('app');
+  if(isDesktop()){
+    app.classList.toggle('collapsed');
+    try{ localStorage.setItem('rey-events-nav', app.classList.contains('collapsed') ? 'collapsed' : 'open'); }catch(e){}
+  } else app.classList.add('nav-open');
+}
+function closeDrawers(){ var app = document.getElementById('app'); if(app) app.classList.remove('nav-open','tools-open'); }
+(function(){
+  try{ if(localStorage.getItem('rey-events-nav')==='collapsed') document.getElementById('app').classList.add('collapsed'); }catch(e){}
+  document.addEventListener('keydown', function(e){ if(e.key==='Escape') closeDrawers(); });
+})();
+
+var QUICK_ACTIONS = [
+  ['➕', 'New inquiry', function(){ openInquiryForm(); }],
+  ['⏰', 'Follow-ups to do', function(){ inquiryFilter='duefollowups'; nav('inquiries'); }],
+  ['💰', 'Bookings with balance due', function(){ bookingFilter='pending'; nav('bookings'); }],
+  ['🧾', 'Add an expense', function(){ openExpenseForm(); }],
+  ['📊', 'Spend & profit summary', function(){ openSpendSummary(); }],
+  ['🔍', 'Search everything', function(){ openSearchSheet(); }],
+  ['📅', 'Calendar settings', function(){ nav('more'); setTimeout(function(){ var c = document.getElementById('calMethod'); if(c) c.scrollIntoView({block:'center'}); }, 60); }],
+  ['⬇️', 'Export my data to Excel', function(){ exportExcelBackup(); }]
+];
+function openQuickActions(){
+  var t = document.getElementById('tools');
+  var ui = window.AppTheme ? AppTheme.get() : {mode:'auto', accent:'purple'};
+  var acts = QUICK_ACTIONS.slice();
+  if(IS_ADMIN) acts.push(['🗄️', 'Backup of all users', function(){ openAllUsersBackup(); }]);
+  t.innerHTML = '<div class="tools-head"><b>⚡ Quick actions</b><button class="iconbtn" type="button" onclick="closeDrawers()" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke-linecap="round"/></svg></button></div>' +
+    acts.map(function(a, i){ return '<button type="button" class="tool" data-qa="'+i+'"><span class="te">'+a[0]+'</span><span>'+esc(a[1])+'</span></button>'; }).join('') +
+    '<div class="tools-sec">Appearance</div>' +
+    '<div class="seg">'+Object.keys(AppTheme.MODES).map(function(k){ return '<button type="button" data-mode="'+k+'" class="'+(ui.mode===k?'on':'')+'">'+AppTheme.MODES[k]+'</button>'; }).join('')+'</div>' +
+    '<div class="swatches">'+Object.keys(AppTheme.ACCENTS).map(function(k){ var a = AppTheme.ACCENTS[k];
+      return '<button type="button" class="swatch'+(ui.accent===k?' on':'')+'" data-accent="'+k+'" style="--sw:'+a.sw+'"><i></i><span>'+esc(a.label)+'</span></button>'; }).join('')+'</div>' +
+    '<div class="hint">'+(VIEW_USER ? 'Saved on this device only while you\'re viewing another user\'s workspace.' : 'Saved to your account, so it follows you to your other devices.')+'</div>';
+  t.querySelectorAll('[data-qa]').forEach(function(b){ b.onclick = function(){ closeDrawers(); acts[Number(b.dataset.qa)][2](); }; });
+  t.querySelectorAll('[data-mode]').forEach(function(b){ b.onclick = function(){ setAppearance({mode:b.dataset.mode}); }; });
+  t.querySelectorAll('[data-accent]').forEach(function(b){ b.onclick = function(){ setAppearance({accent:b.dataset.accent}); }; });
+  document.getElementById('app').classList.add('tools-open');
+}
+function setAppearance(patch){
+  var ui = AppTheme.set(patch);
+  if(DB && !VIEW_USER){ DB.settings.ui = ui; saveData(); }
+  openQuickActions();
+  if(currentTab==='dashboard') renderDashboard(); // gauges pick up the new colours
+}
+
 function fabAction(){ if(currentTab==='expenses') openExpenseForm(); else openInquiryForm(); }
 function openSheet(title, bodyHtml, footHtml){
+  closeDrawers();
   document.getElementById('sheetTitle').textContent = title;
   document.getElementById('sheetBody').innerHTML = bodyHtml;
   var foot = document.getElementById('sheetFoot');
@@ -1054,8 +1175,31 @@ function renderDashboard(){
   var transPace = clamp(paybackPace('transport'),0,1.5)*100;
 
   var dueList = getDueFollowups();
+  var hr = new Date().getHours(), hello = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+  var who = (VIEW_USER ? VIEW_USER.username : (DB.settings.ownerName || (ME && ME.username) || '')).trim().split(/\s+/)[0];
+  if(who) who = who.charAt(0).toUpperCase() + who.slice(1);
+  var mt = monthTotals(), mp = mt.net ? Math.min(100, Math.round(mt.paid/mt.net*100)) : 0;
+  var upcoming = liveBookings().filter(function(b){ return b.status==='confirmed' && b.eventDate >= todayStr(); }).sort(byDateAsc('eventDate'));
+  var nextEv = upcoming[0];
 
   el.innerHTML =
+    '<div class="hello"><h2>'+hello+(who?', '+esc(who):'')+' 👋</h2>' +
+      '<p>'+(dueList.length ? dueList.length+' follow-up'+(dueList.length===1?'':'s')+' due' : 'No follow-ups due')+' · '+upcoming.length+' upcoming event'+(upcoming.length===1?'':'s')+
+        (nextEv ? ' · next: '+esc(nextEv.name)+' on '+fmtDateShort(nextEv.eventDate) : '')+'</p>' +
+      '<div class="qchips">' +
+        '<button class="qchip" onclick="openInquiryForm()">➕ New inquiry</button>' +
+        '<button class="qchip" onclick="inquiryFilter=\'duefollowups\';nav(\'inquiries\')">⏰ Follow-ups</button>' +
+        '<button class="qchip" onclick="bookingFilter=\'active\';nav(\'bookings\')">📅 Bookings</button>' +
+        '<button class="qchip" onclick="openExpenseForm()">🧾 Add expense</button>' +
+        '<button class="qchip" onclick="openSearchSheet()">🔍 Search</button>' +
+      '</div></div>' +
+    '<div class="hero" onclick="bookingFilter=\'active\';nav(\'bookings\')">' +
+      '<div class="hk">📅 '+esc(mt.label)+' · '+mt.count+' event'+(mt.count===1?'':'s')+'</div>' +
+      '<div class="hv">'+fmtMoney(mt.paid)+'</div>' +
+      '<div class="hd">collected of '+fmtMoney(mt.net)+' booked this month · '+mp+'%</div>' +
+      '<div class="hbar"><i style="width:'+mp+'%"></i></div>' +
+      '<div class="hrow"><div><b>'+fmtMoney(mt.due)+'</b>still to collect</div><div><b>'+fmtMoney(pendingTotal)+'</b>due across all bookings</div></div>' +
+    '</div>' +
     (dueList.length ? (
       '<div class="card" style="margin-bottom:14px; border-color:var(--warn);">' +
         '<div class="section-title" style="margin-top:0;color:var(--warn)">Follow-ups due</div>' +
@@ -1275,6 +1419,7 @@ function checkFollowupsDue(silent){
   var due = getDueFollowups();
   var dot = document.getElementById('inqDot');
   dot.hidden = due.length===0;
+  var sdot = document.getElementById('sideInqDot'); if(sdot) sdot.hidden = due.length===0;
   if(currentTab==='dashboard') renderDashboard();
   if(!silent && due.length){
     if('Notification' in window && Notification.permission==='granted'){
@@ -2718,6 +2863,7 @@ function renderMore(){
       '<div class="card" style="margin-bottom:14px;">' +
         (VIEW_USER ? '<div class="linkrow" onclick="exitUserWorkspace()" style="color:var(--accent)"><span>Back to my own workspace</span><svg viewBox="0 0 24 24" fill="none"><path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' : '') +
         '<div class="linkrow" onclick="openAdminUsers()"><span>Manage users &amp; approvals</span><span style="display:flex;align-items:center;gap:6px;"><span id="admPendingCount"></span><svg viewBox="0 0 24 24" fill="none"><path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>' +
+        '<div class="linkrow" onclick="openAllUsersBackup()"><span>Backup of all users</span><svg viewBox="0 0 24 24" fill="none"><path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +
         '<div class="linkrow" onclick="openAdminRequests()"><span>Help &amp; password reset requests</span><span style="display:flex;align-items:center;gap:6px;"><span id="admReqCount"></span><svg viewBox="0 0 24 24" fill="none"><path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>' +
         '<div class="hint" style="margin-top:8px;">As admin you can approve new accounts, reset anyone\'s password, and open any user\'s workspace to view or edit their data.</div>' +
       '</div>' : '') +
@@ -2862,6 +3008,58 @@ function withDownloads(cb){
   } else {
     cb(nativeDownloads());
   }
+}
+/* ---- Admin: one file with every account and all of its data ---- */
+function openAllUsersBackup(){
+  if(!IS_ADMIN) return;
+  openSheet('Backup of all users',
+    '<div class="card" style="margin-bottom:14px;">' +
+      '<div style="font-weight:700;margin-bottom:6px;">What\'s included</div>' +
+      '<div class="hint" style="margin:0 0 10px;">Every account (username, email, business name, role, status, sign-up and approval dates) and each user\'s complete data: inquiries, follow-ups, bookings, payments, discounts, expenses, resources and settings. Help requests are included too. Passwords are not — they\'re kept encrypted by Netlify and can\'t be exported.</div>' +
+      '<button class="btn primary" style="margin-bottom:10px;" onclick="downloadAllUsersBackup(\'json\')">Download full backup (.json)</button>' +
+      '<button class="btn ghost" onclick="downloadAllUsersBackup(\'xlsx\')">Download as Excel (.xlsx)</button>' +
+      '<div class="hint" style="margin-top:10px;">Keep the .json file safe: it\'s the complete copy. To put one user\'s data back, open their workspace (Users &amp; approvals → the user → Open workspace), then More → Restore from a data backup and pick this file. The Excel file is for reading: one sheet listing the users, and every user\'s inquiries, bookings, payments and expenses with a Username column.</div>' +
+    '</div>');
+}
+function downloadAllUsersBackup(fmt){
+  toast('Preparing the backup…');
+  api('GET', '/api/admin/backup').then(function(r){
+    if(!r.ok){ toast((r.body && r.body.error) || 'Could not create the backup'); return; }
+    var b = r.body, stamp = todayStr();
+    withDownloads(function(downloads){
+      if(fmt==='json'){
+        downloads.save({filename:'DJEvents-all-users-backup-'+stamp+'.json', data: JSON.stringify(b, null, 2)})
+          .then(function(){ toast('Backup of '+b.users.length+' users saved'); }).catch(function(e){ toast('Could not save backup: '+(e&&e.code||'')); });
+        return;
+      }
+      if(typeof XLSX==='undefined'){ toast('Excel export is not available'); return; }
+      var wb = XLSX.utils.book_new(), inq = [], bk = [], pay = [], exp = [], users = [];
+      b.users.forEach(function(u){
+        var p = u.profile, d = (u.workspace && u.workspace.data) || {};
+        users.push({'Username':p.username, 'Email':p.email, 'Business name':p.orgName||'', 'Role':p.role, 'Status':p.status,
+          'Signed up':p.createdAt||'', 'Approved':p.approvedAt||'', 'Last seen':p.lastSeenAt||'', 'Data last saved':(u.workspace&&u.workspace.updatedAt)||'',
+          'Inquiries':(d.inquiries||[]).length, 'Bookings':(d.bookings||[]).length, 'Expenses':(d.expenses||[]).length});
+        (d.inquiries||[]).forEach(function(i){ inq.push({'Username':p.username, 'Client':i.name, 'Phone':i.phone||'', 'Event type':i.eventType||'', 'Event date':i.eventDate||'',
+          'Party hall':i.partyHall||'', 'Location':i.location||'', 'Area':i.area||'', 'Channel':i.channel||'', 'Status':i.status||'', 'Inquiry date':i.inquiryDate||'', 'Notes':i.notes||''}); });
+        (d.bookings||[]).forEach(function(x){
+          var paid = (x.payments||[]).reduce(function(s,q){return s+(Number(q.amount)||0);},0);
+          var disc = (x.discounts||[]).reduce(function(s,q){return s+(Number(q.amount)||0);},0);
+          bk.push({'Username':p.username, 'Client':x.name, 'Event type':x.eventType||'', 'Event date':x.eventDate||'', 'Party hall':x.partyHall||'', 'Location':x.location||'', 'Area':x.area||'',
+            'Status':x.status||'', 'Booking amount':Number(x.totalAmount)||0, 'Discount':disc, 'Paid':paid, 'Balance':Math.max((Number(x.totalAmount)||0)-disc-paid,0)});
+          (x.payments||[]).forEach(function(q){ pay.push({'Username':p.username, 'Client':x.name, 'Event date':x.eventDate||'', 'Date':q.date||'', 'Amount':Number(q.amount)||0, 'Method':q.method||'', 'Advance':q.isAdvance?'Yes':'No', 'Note':q.note||''}); });
+        });
+        (d.expenses||[]).forEach(function(e){ exp.push({'Username':p.username, 'Date':e.date||'', 'Type':e.type||'', 'Amount':Number(e.amount)||0, 'Event':e.bookingId ? (((d.bookings||[]).find(function(x){return x.id===e.bookingId;})||{}).name||'') : 'General', 'Note':e.note||''}); });
+      });
+      [['Users',users],['Inquiries',inq],['Bookings',bk],['Payments',pay],['Expenses',exp]].forEach(function(sh){
+        var ws = sh[1].length ? XLSX.utils.json_to_sheet(sh[1]) : XLSX.utils.aoa_to_sheet([['(none)']]);
+        if(sh[1].length) ws['!cols'] = Object.keys(sh[1][0]).map(function(k){ return {wch: Math.max(10, Math.min(30, k.length+4))}; });
+        XLSX.utils.book_append_sheet(wb, ws, sh[0]);
+      });
+      var out = XLSX.write(wb, {bookType:'xlsx', type:'array'});
+      downloads.save({filename:'DJEvents-all-users-'+stamp+'.xlsx', data: new Blob([out], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})})
+        .then(function(){ toast('Excel backup of '+b.users.length+' users saved'); }).catch(function(e){ toast('Could not save: '+(e&&e.code||'')); });
+    });
+  }).catch(function(){ toast('Could not reach the server'); });
 }
 function exportDataBackup(){
   withDownloads(function(downloads){
@@ -3063,6 +3261,12 @@ function restoreFromFile(file){
     try{
       var parsed = JSON.parse(reader.result);
       var incoming = parsed.data || parsed; // tolerate raw data-only files too
+      if(parsed.kind==='djevents-all-users-backup'){
+        var ownerId = VIEW_USER ? VIEW_USER.id : (ME && ME.id);
+        var entry = (parsed.users||[]).find(function(u){ return u.profile && u.profile.id===ownerId; });
+        if(!entry || !entry.workspace){ toast('That all-users backup has no data for this account.'); return; }
+        incoming = entry.workspace.data;
+      }
       confirmModal({
         title:'Restore this backup?', warn:'This replaces ALL current data in this account with the contents of the backup file.',
         message:'Make sure this is the right file — there is no undo.', okText:'Restore', danger:true,
@@ -3256,7 +3460,8 @@ window.fabAction = fabAction; window.editInquiry = editInquiry; window.openBooki
 window.openCalendar = openCalendar; window.testCalendar = testCalendar; window.saveCalendarSettings = saveCalendarSettings;
 window.openExpenseForm = openExpenseForm; window.openExpenseTypes = openExpenseTypes; window.removeExpenseType = removeExpenseType;
 window.openSpendSummary = openSpendSummary; window.openEventSpend = openEventSpend;
-window.openDiscountForm = openDiscountForm; window.reopenInquiry = reopenInquiry;
+window.openDiscountForm = openDiscountForm; window.toggleMenu = toggleMenu; window.closeDrawers = closeDrawers;
+window.openQuickActions = openQuickActions; window.openAllUsersBackup = openAllUsersBackup; window.downloadAllUsersBackup = downloadAllUsersBackup; window.reopenInquiry = reopenInquiry;
 
 document.addEventListener('DOMContentLoaded', init);
 if(document.readyState==='complete' || document.readyState==='interactive') setTimeout(init, 0);

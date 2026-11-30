@@ -17,6 +17,7 @@ export default async (req: Request, context: Context) => {
       if (id && req.method === "POST") return await updateUser(id, await readJson(req), session.profile.id);
       if (id && req.method === "DELETE") return await deleteUser(id, session.profile.id);
     }
+    if (resource === "backup" && !id && req.method === "GET") return await backupAll();
     if (resource === "requests") {
       if (!id && req.method === "GET") return await listRequests();
       if (id && req.method === "POST") return await updateRequest(Number(id), await readJson(req));
@@ -52,6 +53,27 @@ async function listUsers() {
       bookings: Number(r.bookings) || 0,
     })),
     openRequests: open,
+  });
+}
+
+// Everything the app stores, for every account: profiles, each user's whole workspace and the help requests.
+// Passwords aren't included (Netlify Identity keeps them, and they're stored hashed).
+async function backupAll() {
+  const rows = await db
+    .select({ profile: profiles, data: workspaces.data, version: workspaces.version, updatedAt: workspaces.updatedAt })
+    .from(profiles)
+    .leftJoin(workspaces, eq(workspaces.userId, profiles.id))
+    .orderBy(profiles.createdAt);
+  const requests = await db.select().from(helpRequests).orderBy(helpRequests.createdAt);
+  return json({
+    kind: "djevents-all-users-backup",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    users: rows.map((r) => ({
+      profile: publicProfile(r.profile),
+      workspace: r.data ? { version: r.version, updatedAt: r.updatedAt, data: r.data } : null,
+    })),
+    helpRequests: requests,
   });
 }
 
