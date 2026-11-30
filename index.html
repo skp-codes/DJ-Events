@@ -333,6 +333,15 @@
   .swatch{display:flex; flex-direction:column; align-items:center; gap:6px; background:none; border:2px solid transparent; border-radius:12px; padding:9px 4px; color:var(--ink); font-size:12px; font-weight:600;}
   .swatch i{width:30px; height:30px; border-radius:50%; background:var(--sw); box-shadow:inset 0 0 0 2px rgba(255,255,255,.35);}
   .swatch.on{border-color:var(--primary); background:var(--primary-soft);}
+  .swatch.custom{flex-direction:row; gap:12px; justify-content:flex-start; width:100%; margin-top:8px; padding:9px 12px; border:1.5px solid var(--line); cursor:pointer;}
+  .swatch.custom.on{border-color:var(--primary);}
+  .swatch.custom span{display:flex; flex-direction:column; text-align:left; font-size:13px;}
+  .swatch.custom small{color:var(--ink-dim); font-weight:600; font-size:11.5px;}
+  .swatch i.rainbow{position:relative; flex-shrink:0; background:conic-gradient(#ef4444,#f59e0b,#eab308,#22c55e,#06b6d4,#3b82f6,#8b5cf6,#ec4899,#ef4444); overflow:hidden;}
+  .swatch.custom.on i.rainbow{background:var(--sw); box-shadow:inset 0 0 0 2px rgba(255,255,255,.6);}
+  .swatch i.rainbow input{position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; border:0; padding:0;}
+  .topbar .brand-btn{background:none; border:0; padding:2px 4px; margin:-2px -4px; text-align:left; color:var(--ink); border-radius:8px; min-width:0; cursor:pointer;}
+  .topbar .brand-btn:hover .brand-name{color:var(--primary);}
   .tools-scrim{position:fixed; inset:0; z-index:35; background:rgba(20,16,32,.35); display:none;}
   .tools-open .tools-scrim{display:block;}
 
@@ -419,10 +428,10 @@
   <div class="topbar">
     <button class="menubtn" type="button" onclick="toggleMenu()" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" stroke-linecap="round"/></svg><span>Menu</span></button>
     <div class="brand">
-      <div style="min-width:0">
+      <button type="button" class="brand-btn" onclick="nav('dashboard')" title="Home">
         <div class="brand-name" id="topBusinessName">ReY Events</div>
         <div class="brand-sub" id="topDate"></div>
-      </div>
+      </button>
     </div>
     <button class="iconbtn" id="searchTopBtn" onclick="openSearchSheet()" aria-label="Search">
       <svg viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 21l-4.3-4.3" stroke-linecap="round" stroke-linejoin="round"/></svg>

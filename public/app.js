@@ -851,12 +851,18 @@ function openQuickActions(){
     acts.map(function(a, i){ return '<button type="button" class="tool" data-qa="'+i+'"><span class="te">'+a[0]+'</span><span>'+esc(a[1])+'</span></button>'; }).join('') +
     '<div class="tools-sec">Appearance</div>' +
     '<div class="seg">'+Object.keys(AppTheme.MODES).map(function(k){ return '<button type="button" data-mode="'+k+'" class="'+(ui.mode===k?'on':'')+'">'+AppTheme.MODES[k]+'</button>'; }).join('')+'</div>' +
-    '<div class="swatches">'+Object.keys(AppTheme.ACCENTS).map(function(k){ var a = AppTheme.ACCENTS[k];
+    '<div class="swatches">'+Object.keys(AppTheme.ACCENTS).filter(function(k){ return k!=='custom'; }).map(function(k){ var a = AppTheme.ACCENTS[k];
       return '<button type="button" class="swatch'+(ui.accent===k?' on':'')+'" data-accent="'+k+'" style="--sw:'+a.sw+'"><i></i><span>'+esc(a.label)+'</span></button>'; }).join('')+'</div>' +
+    '<label class="swatch custom'+(ui.accent==='custom'?' on':'')+'" style="--sw:'+esc(ui.custom)+'" title="Pick any colour">' +
+      '<i class="rainbow"><input type="color" id="customCol" value="'+esc(ui.custom)+'" aria-label="Pick any colour"></i>' +
+      '<span><b>Custom colour</b><small>'+(ui.accent==='custom' ? esc(ui.custom.toUpperCase()) : 'Pick any colour')+'</small></span></label>' +
     '<div class="hint">'+(VIEW_USER ? 'Saved on this device only while you\'re viewing another user\'s workspace.' : 'Saved to your account, so it follows you to your other devices.')+'</div>';
   t.querySelectorAll('[data-qa]').forEach(function(b){ b.onclick = function(){ closeDrawers(); acts[Number(b.dataset.qa)][2](); }; });
   t.querySelectorAll('[data-mode]').forEach(function(b){ b.onclick = function(){ setAppearance({mode:b.dataset.mode}); }; });
   t.querySelectorAll('[data-accent]').forEach(function(b){ b.onclick = function(){ setAppearance({accent:b.dataset.accent}); }; });
+  var cc = document.getElementById('customCol');
+  cc.oninput = function(){ AppTheme.preview(cc.value); };                 // live preview while dragging
+  cc.onchange = function(){ setAppearance({accent:'custom', custom:cc.value}); };
   document.getElementById('app').classList.add('tools-open');
 }
 function setAppearance(patch){
