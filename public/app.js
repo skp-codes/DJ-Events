@@ -114,7 +114,13 @@ function loadWorkspace(){
   return api('GET', workspaceUrl()).then(function(r){
     if(!r.ok) throw r;
     DATA_VERSION = r.body.version || 0;
-    return r.body.data ? migrateData(r.body.data) : null;
+    CLIENT_IDS_ADDED = false;
+    var d = r.body.data ? migrateData(r.body.data) : null;
+    if(d && CLIENT_IDS_ADDED){
+      CLIENT_IDS_ADDED = false;
+      setTimeout(function(){ if(DB===d) saveData(); }, 0); // keep the IDs given to older records
+    }
+    return d;
   });
 }
 
@@ -168,7 +174,149 @@ function migrateData(d){
     });
   });
   d.inquiries.forEach(function(i){ syncInquiryStatus(i, d); });
+  if(assignClientIds(d) > 0) CLIENT_IDS_ADDED = true;
   return d;
+}
+var CLIENT_IDS_ADDED = false;
+
+/* ================================ CLIENT IDs ================================
+   Every client gets an ID (CL-0001, CL-0002 …). A new client gets the next number when the inquiry is
+   saved; a repeat client is linked to an existing ID picked from a list ranked by how closely the name
+   (and phone) matches. Bookings carry their inquiry's ID. Records saved before IDs existed are given
+   one on load: same phone number = same client, otherwise the same full name with no conflicting phone. */
+function normPhone(p){ var d = String(p||'').replace(/\D/g,''); return d.length>=10 ? d.slice(-10) : ''; }
+function normName(n){ return String(n||'').toLowerCase().replace(/[^a-z0-9\u0B80-\u0BFF]+/g,' ').replace(/\s+/g,' ').trim(); }
+function clientIdNum(id){ var m = /^CL-(\d+)$/.exec(String(id||'')); return m ? Number(m[1]) : 0; }
+function fmtClientId(n){ return 'CL-' + ('000'+n).slice(-4); }
+function nextClientId(d){
+  d = d || DB;
+  var max = Number(d.settings.clientSeq)||0;
+  d.inquiries.concat(d.bookings).forEach(function(r){ max = Math.max(max, clientIdNum(r.clientId)); });
+  d.settings.clientSeq = max + 1;
+  return fmtClientId(max + 1);
+}
+function assignClientIds(d){
+  var byPhone = {}, byName = {}, added = 0;
+  function remember(r){
+    if(!r.clientId) return;
+    var p = normPhone(r.phone), n = normName(r.name);
+    if(p && !byPhone[p]) byPhone[p] = r.clientId;
+    if(n && !byName[n]) byName[n] = {id:r.clientId, phone:p};
+  }
+  function find(r){
+    var p = normPhone(r.phone), n = normName(r.name);
+    if(p && byPhone[p]) return byPhone[p];
+    var hit = n ? byName[n] : null;
+    if(hit && (!p || !hit.phone || hit.phone===p)) return hit.id;
+    return '';
+  }
+  d.inquiries.forEach(remember); d.bookings.forEach(remember);
+  var key = function(r, dateField){ return String(r[dateField]||'') + '|' + String(r.createdAt||'') + '|' + String(r.id||''); };
+  d.inquiries.filter(function(i){ return !i.clientId; })
+    .sort(function(a,b){ return key(a,'inquiryDate').localeCompare(key(b,'inquiryDate')); })
+    .forEach(function(i){ i.clientId = find(i) || nextClientId(d); remember(i); added++; });
+  d.bookings.filter(function(b){ return !b.clientId; })
+    .sort(function(a,b){ return key(a,'bookingDate').localeCompare(key(b,'bookingDate')); })
+    .forEach(function(b){
+      var inq = b.inquiryId ? d.inquiries.find(function(x){ return x.id===b.inquiryId; }) : null;
+      b.clientId = (inq && inq.clientId) || find(b) || nextClientId(d); remember(b); added++;
+    });
+  return added;
+}
+// One entry per client ID: the latest name/phone used, and how many inquiries and bookings it has.
+function clientDirectory(){
+  var map = {};
+  function add(r, kind, when){
+    if(!r.clientId) return;
+    var c = map[r.clientId] || (map[r.clientId] = {id:r.clientId, name:'', phone:'', phones:{}, inquiries:0, bookings:0, referrals:0, last:''});
+    c[kind]++;
+    [r.phone, r.altPhone].forEach(function(x){ var n = normPhone(x); if(n) c.phones[n] = true; });
+    if(String(when||'') >= c.last){ c.last = String(when||''); if(r.name) c.name = r.name; if(r.phone) c.phone = r.phone; }
+  }
+  DB.inquiries.forEach(function(i){ add(i, 'inquiries', i.inquiryDate || i.createdAt); });
+  DB.bookings.forEach(function(b){ if(isLiveBooking(b)) add(b, 'bookings', b.bookingDate || b.createdAt); });
+  DB.inquiries.forEach(function(i){ if(i.referredByClientId && map[i.referredByClientId]) map[i.referredByClientId].referrals++; });
+  return Object.keys(map).map(function(k){ return map[k]; });
+}
+function clientSummary(id){
+  var c = clientDirectory().find(function(x){ return x.id===id; });
+  return c ? (c.inquiries+' inquir'+(c.inquiries===1?'y':'ies')+' · '+c.bookings+' booking'+(c.bookings===1?'':'s') +
+    (c.referrals ? ' · referred '+c.referrals : '')) : '';
+}
+// 0..1 similarity of two names: the better of whole-name letter-pair overlap and word overlap.
+function nameSimilarity(a, b){
+  a = normName(a); b = normName(b);
+  if(!a || !b) return 0;
+  if(a===b) return 1;
+  function pairs(t){ t = t.replace(/ /g,''); var out = {}, n = 0; for(var i=0;i<t.length-1;i++){ var k = t.substr(i,2); out[k] = (out[k]||0)+1; n++; } return {map:out, n:n}; }
+  var pa = pairs(a), pb = pairs(b), inter = 0;
+  for(var k in pa.map){ if(pb.map[k]) inter += Math.min(pa.map[k], pb.map[k]); }
+  var dice = (pa.n + pb.n) ? 2*inter/(pa.n + pb.n) : 0;
+  var wa = a.split(' '), wb = b.split(' '), common = 0;
+  wa.forEach(function(w){ if(w.length>1 && wb.some(function(x){ return x===w || (w.length>2 && x.indexOf(w)===0) || (x.length>2 && w.indexOf(x)===0); })) common++; });
+  var words = common / Math.max(wa.length, wb.length);
+  return Math.max(dice, words);
+}
+// Closest first: name similarity (to the client name or to what's typed in the search box), +1 for the
+// same phone, +2 when the search text appears in the ID, name or phone. Ties go to the newest ID.
+function rankClients(name, phone, query, dir){
+  var p = normPhone(phone), q = String(query||'').trim().toLowerCase(), qd = q.replace(/\D/g,'');
+  return (dir || clientDirectory()).map(function(c){
+    var s = Math.max(nameSimilarity(name, c.name), q ? nameSimilarity(q, c.name) : 0);
+    if(p && c.phones && c.phones[p]) s += 1;
+    if(q && (c.id.toLowerCase().indexOf(q)>-1 || String(c.name).toLowerCase().indexOf(q)>-1 || (qd.length>=3 && String(c.phone).replace(/\D/g,'').indexOf(qd)>-1))) s += 2;
+    return {c:c, score:s};
+  }).sort(function(x,y){ return (y.score - x.score) || y.c.id.localeCompare(x.c.id); });
+}
+function clientById(id){ return id ? (clientDirectory().find(function(c){ return c.id===id; }) || null) : null; }
+
+/* ---- Client ID picker, used for "Repeat client" (which client is this?) and "Referred by" (who sent
+   them?). A search box plus the closest matches as a tappable list; the last row is the "not in the
+   list" choice. state.sel is a client ID, '__new', or ''. ---- */
+function clientPickerHtml(pfx, label, hint){
+  return '<div class="field" id="'+pfx+'Wrap" style="display:none;"><label>'+label+'</label>' +
+    '<input type="text" id="'+pfx+'Filter" placeholder="Search by name, ID or phone" autocomplete="off" style="margin-bottom:8px;">' +
+    '<div class="clientpick" id="'+pfx+'List" role="listbox" aria-label="'+esc(label)+'"></div>' +
+    '<div class="hint">'+hint+'</div></div>';
+}
+function wireClientPicker(pfx, o){
+  var state = {sel: o.selected || ''};
+  var list = document.getElementById(pfx+'List'), filt = document.getElementById(pfx+'Filter');
+  function row(id, avatar, title, sub){
+    var on = state.sel===id;
+    return '<div class="list-row'+(on?' sel':'')+'" role="option" aria-selected="'+on+'" tabindex="0" data-id="'+esc(id)+'">' +
+      '<div class="avatar">'+esc(avatar)+'</div>' +
+      '<div class="row-main"><div class="row-title">'+esc(title)+'</div><div class="row-sub">'+esc(sub)+'</div></div>' +
+      '<span class="pickmark" aria-hidden="true">&#10003;</span></div>';
+  }
+  function draw(){
+    var dir = clientDirectory().filter(function(c){ return !o.exclude || o.exclude.indexOf(c.id)===-1; });
+    var ranked = rankClients(o.getName ? o.getName() : '', o.getPhone ? o.getPhone() : '', filt.value, dir).slice(0, 8);
+    if(state.sel && state.sel!=='__new' && !ranked.some(function(x){ return x.c.id===state.sel; })){
+      var cur = dir.find(function(c){ return c.id===state.sel; }); if(cur) ranked.unshift({c:cur});
+    }
+    var html = ranked.map(function(x){
+      var c = x.c;
+      return row(c.id, String(clientIdNum(c.id)), c.id+' · '+(c.name||'—'),
+        (c.phone||'no phone')+' · '+c.inquiries+' inq · '+c.bookings+' booked');
+    }).join('');
+    if(!ranked.length) html += '<div class="hint" style="padding:10px 4px;margin:0;">No clients yet.</div>';
+    html += row('__new', '+', o.newLabel, o.newSub);
+    list.innerHTML = html;
+    Array.prototype.forEach.call(list.querySelectorAll('.list-row'), function(el){
+      var pick = function(){ state.sel = el.getAttribute('data-id'); draw(); if(o.onChange) o.onChange(state.sel); };
+      el.onclick = pick;
+      el.onkeydown = function(e){ if(e.key==='Enter' || e.key===' '){ e.preventDefault(); pick(); } };
+    });
+  }
+  filt.addEventListener('input', draw);
+  state.draw = draw;
+  return state;
+}
+// Best existing match for a name/phone, only when it is a strong one (same phone or near-identical name).
+function strongClientMatch(name, phone){
+  var top = rankClients(name, phone, '')[0];
+  return top && top.score >= 0.85 ? top.c.id : '';
 }
 
 // Debounced: rapid edits are bundled into one save shortly after the last change.
@@ -1666,7 +1814,8 @@ function openInquiryForm(prefill, editId){
     inquiryDate: prefill.inquiryDate || todayStr(),
     name: prefill.name||'', phone: prefill.phone||'', altPhone: prefill.altPhone||'', email: prefill.email||'',
     location: prefill.location||'', area: prefill.area||'', partyHall: prefill.partyHall||'', eventType: prefill.eventType||'', channel: prefill.channel||'',
-    inquiryType: prefill.inquiryType||'New Client', eventDate: prefill.eventDate||'', eventTime: prefill.eventTime||'', notes: prefill.notes||''
+    inquiryType: prefill.inquiryType||'New Client', eventDate: prefill.eventDate||'', eventTime: prefill.eventTime||'', notes: prefill.notes||'',
+    clientId: prefill.clientId||'', referredByClientId: prefill.referredByClientId||'', referredByName: prefill.referredByName||''
   };
   function presetOr(list, v){ return !v || list.indexOf(v)>-1 ? v : null; }
   // Values typed into an "Other" box come back as free text: select the Other chip and refill the box.
@@ -1685,7 +1834,10 @@ function openInquiryForm(prefill, editId){
       otherBox('fEventTypeOther', 'Type the event type', etSel==='Other') + '</div>' +
     '<div class="field"><label>Enquiry channel</label>' + chips('fChannel', CHANNELS, chSel) +
       otherBox('fChannelOther', 'Type the channel', chSel==='Others') + '</div>' +
-    '<div class="field"><label>Inquiry type</label>' + chips('fInquiryType', INQUIRY_TYPES, f.inquiryType) + '</div>' +
+    '<div class="field"><label>Inquiry type</label>' + chips('fInquiryType', INQUIRY_TYPES, f.inquiryType) +
+      '<div class="hint" id="fCliNote"></div></div>' +
+    clientPickerHtml('fCli', 'Client ID', 'Closest matches to the name and phone above. Pick the client, or create a new ID if they aren\'t listed.') +
+    clientPickerHtml('fRef', 'Referred by', 'Search for the client who referred them. If the referrer isn\'t a client, type their name and pick the last option.') +
     '<div class="field"><label>Event date <span style="opacity:.6">(optional)</span></label><input type="date" id="fEventDate" value="'+esc(f.eventDate)+'"></div>' +
     '<div class="field"><label>Event start time <span style="opacity:.6">(optional)</span></label><input type="time" id="fEventTime" value="'+esc(f.eventTime)+'"></div>' +
     '<div id="conflictBox"></div>' +
@@ -1705,7 +1857,42 @@ function openInquiryForm(prefill, editId){
   wireOtherBox('fEventType', 'fEventTypeOther', ['Other']);
   wireChips('fChannel', false, function(){});
   wireOtherBox('fChannel', 'fChannelOther', ['Others']);
-  wireChips('fInquiryType', false, function(){});
+  // ---- client ID / referred-by pickers
+  var nameEl = document.getElementById('fName'), phoneEl = document.getElementById('fPhone');
+  var ownIds = [f.clientId].filter(Boolean);
+  var cliPick = wireClientPicker('fCli', {
+    selected: f.inquiryType==='Repeat Client' ? f.clientId : '',
+    getName: function(){ return nameEl.value; }, getPhone: function(){ return phoneEl.value; },
+    newLabel: 'Create a new client ID', newSub: 'Not in the list — give this client the next ID'
+  });
+  var refPick = wireClientPicker('fRef', {
+    selected: f.referredByClientId || (f.referredByName ? '__new' : ''),
+    exclude: ownIds,
+    newLabel: 'Not an existing client', newSub: 'Keep only the name typed in the search box'
+  });
+  if(f.referredByName && !f.referredByClientId) document.getElementById('fRefFilter').value = f.referredByName;
+  function syncClientBoxes(){
+    var t = getChipValue('fInquiryType', false);
+    document.getElementById('fCliWrap').style.display = t==='Repeat Client' ? '' : 'none';
+    document.getElementById('fRefWrap').style.display = t==='Referral' ? '' : 'none';
+    if(t==='Repeat Client'){
+      if(!cliPick.sel && !editing) cliPick.sel = strongClientMatch(nameEl.value, phoneEl.value);
+      cliPick.draw();
+    }
+    if(t==='Referral') refPick.draw();
+    var note = document.getElementById('fCliNote'), txt = '';
+    if(t!=='Repeat Client'){
+      var m = strongClientMatch(nameEl.value, phoneEl.value), mc = m && ownIds.indexOf(m)===-1 ? clientById(m) : null;
+      if(mc && normPhone(phoneEl.value) && mc.phones[normPhone(phoneEl.value)])
+        txt = 'This phone number belongs to '+mc.id+' ('+mc.name+'). If it\'s the same person, choose Repeat Client.';
+      else if(f.clientId && editing) txt = 'Client ID: '+f.clientId;
+      else txt = 'A new client ID will be given when you save.';
+    }
+    note.textContent = txt; note.style.display = txt ? '' : 'none';
+  }
+  wireChips('fInquiryType', false, syncClientBoxes);
+  nameEl.addEventListener('input', syncClientBoxes); phoneEl.addEventListener('input', syncClientBoxes);
+  syncClientBoxes();
   document.getElementById('fEventDate').addEventListener('change', checkFormConflict);
   checkFormConflict();
 
@@ -1755,19 +1942,41 @@ function openInquiryForm(prefill, editId){
     if(!eventType){ toast('Pick an event type'); return; }
     if(!channel){ toast('Pick an enquiry channel'); return; }
     if(!inquiryType){ toast('Pick an inquiry type'); return; }
+    if(inquiryType==='Repeat Client' && !cliPick.sel){ toast('Pick the client ID, or create a new one'); return; }
+    var refName = document.getElementById('fRefFilter').value.trim();
+    if(inquiryType==='Referral' && !refPick.sel){ toast('Pick who referred them'); return; }
+    if(inquiryType==='Referral' && refPick.sel==='__new' && !refName){ toast('Type the referrer\'s name in the search box'); return; }
+    // Which client this inquiry belongs to.
+    function resolveClientId(){
+      if(inquiryType==='Repeat Client' && cliPick.sel && cliPick.sel!=='__new') return cliPick.sel;
+      if(editing && editing.clientId && !(inquiryType==='Repeat Client' && cliPick.sel==='__new')){
+        // Keep the current ID unless it was borrowed from another client (switching away from Repeat Client).
+        var shared = DB.inquiries.some(function(x){ return x!==editing && x.clientId===editing.clientId; }) ||
+          DB.bookings.some(function(b){ return b!==ownBooking && b.clientId===editing.clientId; });
+        if(!(shared && editing.inquiryType==='Repeat Client' && inquiryType!=='Repeat Client')) return editing.clientId;
+      }
+      return nextClientId();
+    }
+    function referral(){
+      if(inquiryType!=='Referral' || !refPick.sel) return {id:'', name:''};
+      if(refPick.sel==='__new') return {id:'', name:refName};
+      var rc = clientById(refPick.sel); return {id:refPick.sel, name: rc ? rc.name : ''};
+    }
     var save = function(){
+      var clientId = resolveClientId(), ref = referral();
       if(editing){
         editing.inquiryDate = inquiryDate; editing.name = name; editing.phone = phone;
         editing.altPhone = document.getElementById('fAltPhone').value.trim();
         editing.email = document.getElementById('fEmail').value.trim();
         editing.location = location; editing.area = area; editing.partyHall = partyHall;
         editing.eventType = eventType; editing.channel = channel; editing.inquiryType = inquiryType;
+        editing.clientId = clientId; editing.referredByClientId = ref.id; editing.referredByName = ref.name;
         editing.eventDate = eventDate; editing.eventTime = document.getElementById('fEventTime').value;
         editing.notes = document.getElementById('fNotes').value.trim(); editing.updatedAt = nowIso();
         if(ownBooking){
           ownBooking.name = name; ownBooking.phone = phone; ownBooking.altPhone = editing.altPhone;
           ownBooking.location = location; ownBooking.area = area; ownBooking.partyHall = partyHall;
-          ownBooking.channel = channel; ownBooking.eventType = eventType;
+          ownBooking.channel = channel; ownBooking.eventType = eventType; ownBooking.clientId = clientId;
         }
         saveData(); openInquiryDetail(editing.id); if(renderers[currentTab]) renderers[currentTab]();
         toast('Inquiry updated');
@@ -1783,6 +1992,7 @@ function openInquiryForm(prefill, editId){
         eventType: eventType,
         channel: channel,
         inquiryType: inquiryType,
+        clientId: clientId, referredByClientId: ref.id, referredByName: ref.name,
         eventDate: eventDate, eventTime: document.getElementById('fEventTime').value, notes: document.getElementById('fNotes').value.trim(),
         status: followupAt ? 'followup' : 'open'
       };
@@ -1829,6 +2039,8 @@ function openInquiryDetail(id){
       '<div class="kv"><span class="k">Event date</span><span class="v">'+fmtDate(i.eventDate)+(i.eventTime?' · '+fmtTime(i.eventTime):'')+'</span></div>' +
       '<div class="kv"><span class="k">Channel</span><span class="v">'+esc(i.channel||'—')+'</span></div>' +
       '<div class="kv"><span class="k">Inquiry type</span><span class="v">'+esc(i.inquiryType||'—')+'</span></div>' +
+      '<div class="kv"><span class="k">Client ID</span><span class="v">'+esc(i.clientId||'—')+(i.clientId?' <span style="opacity:.65">· '+esc(clientSummary(i.clientId))+'</span>':'')+'</span></div>' +
+      (i.referredByClientId || i.referredByName ? '<div class="kv"><span class="k">Referred by</span><span class="v">'+esc(i.referredByClientId ? (i.referredByClientId+' · '+((clientById(i.referredByClientId)||{}).name||i.referredByName||'')) : i.referredByName)+'</span></div>' : '') +
       '<div class="kv"><span class="k">Inquiry date</span><span class="v">'+fmtDate(i.inquiryDate)+'</span></div>' +
       (i.notes ? '<div class="kv"><span class="k">Notes</span><span class="v" style="text-align:right;max-width:60%;">'+esc(i.notes)+'</span></div>' : '') +
     '</div>' +
@@ -2033,7 +2245,7 @@ function openConvertForm(inquiryId){
       var b = {
         id: uid('BK'), inquiryId: inquiryId, createdAt: nowIso(), bookingDate: todayStr(),
         eventDate: eventDate, startTime: document.getElementById('cStartTime').value, endTime: document.getElementById('cEndTime').value,
-        eventType: i.eventType, name: i.name, phone: i.phone, altPhone: i.altPhone,
+        eventType: i.eventType, name: i.name, phone: i.phone, altPhone: i.altPhone, clientId: i.clientId||'',
         location: i.location, area: i.area||'', partyHall: i.partyHall||'', channel: i.channel, totalAmount: total, advanceAmount: advance, advanceDate: advDate,
         payments: advance>0 ? [{id:uid('PAY'), amount:advance, date:advDate||todayStr(), method:getChipValue('cAdvMethod', false)||'Cash', note:'Advance payment', isAdvance:true}] : [],
         discounts:[], equipmentResourceIds:[], transportResourceIds:[], extraResourceIds:[], allocCustom:{equipment:'',transport:'',other:''},
@@ -2307,6 +2519,7 @@ function openBookingDetail(id){
       '<div class="kv"><span class="k">Party hall</span><span class="v">'+esc(b.partyHall||'—')+'</span></div>' +
       '<div class="kv"><span class="k">Location</span><span class="v">'+esc(b.location||'—')+(b.area?' · '+esc(b.area):'')+'</span></div>' +
       '<div class="kv"><span class="k">Phone</span><span class="v">'+esc(b.phone||'—')+(b.altPhone?' / '+esc(b.altPhone):'')+'</span></div>' +
+      '<div class="kv"><span class="k">Client ID</span><span class="v">'+esc(b.clientId||'—')+(b.clientId?' <span style="opacity:.65">· '+esc(clientSummary(b.clientId))+'</span>':'')+'</span></div>' +
       '<div class="kv"><span class="k">Booking amount</span><span class="v">'+fmtMoney(b.totalAmount)+'</span></div>' +
       (disc ? '<div class="kv"><span class="k">Discounts</span><span class="v" style="color:var(--bad)">−'+fmtMoney(disc)+'</span></div>' : '') +
       (disc ? '<div class="kv"><span class="k"><b>Client pays</b></span><span class="v">'+fmtMoney(bookingNet(b))+'</span></div>' : '') +
@@ -2866,8 +3079,8 @@ function renderSearchResults(q){
     box.innerHTML = emptyState('Search everything','Type a name, phone number, email, location, event type, channel or note to find it across inquiries, bookings, resources and follow-ups.');
     return;
   }
-  var inqFields = ['name','phone','altPhone','email','partyHall','location','area','eventType','channel','inquiryType','notes','inquiryDate','eventDate','status'];
-  var bkFields = ['name','phone','altPhone','partyHall','location','area','eventType','channel','notes','eventDate','bookingDate','status'];
+  var inqFields = ['name','phone','altPhone','email','partyHall','location','area','eventType','channel','inquiryType','notes','inquiryDate','eventDate','status','clientId','referredByClientId','referredByName'];
+  var bkFields = ['name','phone','altPhone','partyHall','location','area','eventType','channel','notes','eventDate','bookingDate','status','clientId'];
   var resFields = ['name','notes','type'];
 
   var inqMatches = DB.inquiries.filter(function(r){ return searchableText(r, inqFields).indexOf(q)>-1; }).sort(byEventDateAsc);
@@ -3197,10 +3410,11 @@ function exportExcelBackup(){
   var inquiriesRows = DB.inquiries.slice().sort(byEventDateAsc).map(function(i){
     return {
       'ID': i.id, 'Created At': i.createdAt,
-      'Inquiry Date': i.inquiryDate, 'Client Name': i.name, 'Phone': String(i.phone||''), 'Alternate Phone': String(i.altPhone||''),
+      'Inquiry Date': i.inquiryDate, 'Client ID': i.clientId||'', 'Client Name': i.name, 'Phone': String(i.phone||''), 'Alternate Phone': String(i.altPhone||''),
       'Email': i.email||'', 'Location': i.location, 'Event Type': i.eventType, 'Event Date': i.eventDate, 'Event Time': i.eventTime||'',
       'Channel': i.channel, 'Inquiry Type': i.inquiryType, 'Status': i.status, 'Notes': i.notes||'',
-      'Party Hall': i.partyHall||'', 'Area': i.area||''
+      'Party Hall': i.partyHall||'', 'Area': i.area||'',
+      'Referred By Client ID': i.referredByClientId||'', 'Referred By': i.referredByClientId ? ((clientById(i.referredByClientId)||{}).name || i.referredByName || '') : (i.referredByName||'')
     };
   });
 
@@ -3217,7 +3431,7 @@ function exportExcelBackup(){
     var inq = DB.inquiries.find(function(x){return x.id===b.inquiryId;});
     return {
       'ID': b.id, 'Inquiry ID': b.inquiryId||'', 'Created At': b.createdAt,
-      'Booking Date': b.bookingDate, 'Event Date': b.eventDate, 'Event Type': b.eventType, 'Client Name': b.name,
+      'Booking Date': b.bookingDate, 'Event Date': b.eventDate, 'Event Type': b.eventType, 'Client ID': b.clientId||'', 'Client Name': b.name,
       'Phone': String(b.phone||''), 'Alternate Phone': String(b.altPhone||''), 'Email': inq ? (inq.email||'') : '', 'Location': b.location||'',
       'Channel': b.channel||'', 'Total Amount': Number(b.totalAmount)||0, 'Advance Amount': Number(b.advanceAmount)||0,
       'Advance Date': b.advanceDate||'', 'Paid So Far': paidSoFarAll(b), 'Balance Due': balanceDue(b),
@@ -3439,7 +3653,8 @@ function restoreFromExcelFile(file){
           name:r['Client Name']||'', phone:String(r['Phone']||''), altPhone:String(r['Alternate Phone']||''),
           email:r['Email']||'', location:r['Location']||'', eventType:r['Event Type']||'', eventDate:r['Event Date']||'', eventTime:String(r['Event Time']||''),
           channel:r['Channel']||'', inquiryType:r['Inquiry Type']||'New Client', status:r['Status']||'open', notes:r['Notes']||'',
-          partyHall:r['Party Hall']||'', area:r['Area']||''
+          partyHall:r['Party Hall']||'', area:r['Area']||'',
+          clientId:String(r['Client ID']||''), referredByClientId:String(r['Referred By Client ID']||''), referredByName:String(r['Referred By']||'')
         };
       });
 
@@ -3456,6 +3671,7 @@ function restoreFromExcelFile(file){
           id:String(r['ID']), inquiryId:String(r['Inquiry ID']||''), createdAt:r['Created At']||nowIso(),
           bookingDate:r['Booking Date']||todayStr(), eventDate:r['Event Date']||'', eventType:r['Event Type']||'',
           name:r['Client Name']||'', phone:String(r['Phone']||''), altPhone:String(r['Alternate Phone']||''),
+          clientId:String(r['Client ID']||''),
           location:r['Location']||'', channel:r['Channel']||'',
           totalAmount:Number(r['Total Amount'])||0, advanceAmount:Number(r['Advance Amount'])||0, advanceDate:r['Advance Date']||'',
           equipmentResourceIds: idList(r['Equipment ID']),
