@@ -220,6 +220,12 @@
   .auth-toggle button{background:none;border:none;color:var(--primary);font-weight:700;}
 
   /* online accounts / admin */
+  .insbtns{display:grid; grid-template-columns:repeat(auto-fill,minmax(136px,1fr)); gap:8px; margin-bottom:14px;}
+  .insbtn{display:flex; align-items:center; gap:8px; text-align:left; border:1.5px solid var(--line); background:var(--surface); color:var(--ink); border-radius:12px; padding:11px 12px; font-size:13.5px; font-weight:700; cursor:pointer;}
+  .insbtn span{font-size:18px;}
+  .insbtn:hover{border-color:var(--primary);}
+  .qchip.on{background:var(--primary); border-color:var(--primary); color:var(--primary-ink);}
+  .insno{display:inline-block; min-width:18px; padding:0 5px; margin-right:6px; border-radius:6px; background:var(--primary-soft); color:var(--primary); font-size:10.5px; font-weight:800; text-align:center;}
   .clientpick{border:1px solid var(--line); border-radius:12px; padding:2px 8px; max-height:280px; overflow-y:auto; background:var(--surface);}
   .clientpick .list-row{cursor:pointer; padding:9px 6px; border-radius:10px;}
   .clientpick .list-row:focus-visible{outline:2px solid var(--primary); outline-offset:-2px;}
@@ -468,6 +474,7 @@
   <div class="viewas-bar" id="viewAsBar" hidden></div>
   <div class="sync-err" id="syncErr" hidden></div>
   <div class="view" id="view-dashboard"></div>
+  <div class="view" id="view-insights" hidden></div>
   <div class="view" id="view-inquiries" hidden></div>
   <div class="view" id="view-bookings" hidden></div>
   <div class="view" id="view-expenses" hidden></div>

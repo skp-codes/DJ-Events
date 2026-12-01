@@ -6,6 +6,7 @@
 var EVENT_TYPES = ['Wedding','Birthday','Corporate Event','College Fest','Festival/Community','Sangeet','House Party','Other'];
 var CHANNELS = ['Walk-In / Repeat / Referral','Instagram','Google Search','Wedding Listing Portal','Friends & Family','YouTube','Others'];
 var INQUIRY_TYPES = ['New Client','Repeat Client','Referral'];
+var LOST_REASONS = ['Price','Date taken','No reply','Went elsewhere','Other'];
 var PAY_METHODS = ['Cash','UPI','Bank Transfer','Card','Other'];
 // Chennai locality -> area, from the owner's Location_List.xlsx. Typing in the location box
 // suggests these; picking one fills the area. "Other" lets you type both by hand.
@@ -969,7 +970,7 @@ function openChangePassword(){
 var currentTab = 'dashboard';
 var renderers = {}; // tab -> render fn
 
-var PAGE_LABELS = {dashboard:'Home', inquiries:'Inquiries', bookings:'Bookings', expenses:'Expenses', resources:'Resources', more:'Settings & more'};
+var PAGE_LABELS = {dashboard:'Home', insights:'Insights', inquiries:'Inquiries', bookings:'Bookings', expenses:'Expenses', resources:'Resources', more:'Settings & more'};
 function nav(tab){
   currentTab = tab;
   document.querySelectorAll('.view').forEach(function(v){ v.hidden = true; });
@@ -986,6 +987,7 @@ function nav(tab){
 /* ---------------- side menu, Quick actions, appearance ---------------- */
 var NAV_ICONS = {
   dashboard:'<path d="M3 11l9-7 9 7M5 10v10h14V10" stroke-linecap="round" stroke-linejoin="round"/>',
+  insights:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2" stroke-linecap="round"/>',
   inquiries:'<path d="M8 10h8M8 14h5M21 12a9 9 0 1 1-4.2-7.6L21 3l-1 4.8" stroke-linecap="round" stroke-linejoin="round"/>',
   bookings:'<rect x="4" y="5" width="16" height="16" rx="2.5"/><path d="M4 10h16M9 3v4M15 3v4" stroke-linecap="round"/>',
   expenses:'<rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18M16 14.5h2" stroke-linecap="round"/>',
@@ -1004,7 +1006,7 @@ function renderSideNav(){
   if(!el || !DB) return;
   var due = getDueFollowups().length;
   var html =
-    '<div class="nav-group">Overview</div>' + navItem('dashboard','Home',"nav('dashboard')") +
+    '<div class="nav-group">Overview</div>' + navItem('dashboard','Home',"nav('dashboard')") + navItem('insights','Insights',"openInsights()") +
     '<div class="nav-group">Work</div>' +
       navItem('inquiries','Inquiries',"nav('inquiries')", '<i class="nb" id="sideInqDot"'+(due?'':' hidden')+'></i>') +
       navItem('bookings','Bookings',"nav('bookings')") +
@@ -1488,6 +1490,8 @@ function renderDashboard(){
         '<div class="gauge-label"><b id="dashHealthLbl"></b><br>Business health score — combines revenue trend, conversion, payment collection and equipment/transport payback pace.</div>' +
       '</div>' +
     '</div>' +
+    '<div class="section-title">Insights</div>' +
+    '<div class="insbtns">' + INSIGHT_SECTIONS.map(function(x){ return '<button class="insbtn" onclick="openInsights(\''+x.key+'\')"><span>'+x.icon+'</span>'+esc(x.label)+'</button>'; }).join('') + '</div>' +
     '<div class="section-title">Overview</div>' +
     '<div class="tiles">' +
       tile('Total events', totalEvents, 'confirmed + completed', 'events') +
@@ -1846,6 +1850,7 @@ function openInquiryForm(prefill, editId){
       '<div class="hint" id="fCliNote"></div></div>' +
     clientPickerHtml('fCli', 'Client ID', 'Create a new ID, or pick the client from the closest matches to the name and phone above.') +
     clientPickerHtml('fRef', 'Referred by', 'Search for the client who referred them. If the referrer isn\'t a client, type their name and pick “Not an existing client”.') +
+    (editing && editing.status==='lost' ? lostReasonHtml('fl', editing.lostReason) : '') +
     '<div class="field"><label>Event date <span style="opacity:.6">(optional)</span></label><input type="date" id="fEventDate" value="'+esc(f.eventDate)+'"></div>' +
     '<div class="field"><label>Event start time <span style="opacity:.6">(optional)</span></label><input type="time" id="fEventTime" value="'+esc(f.eventTime)+'"></div>' +
     '<div id="conflictBox"></div>' +
@@ -1861,6 +1866,7 @@ function openInquiryForm(prefill, editId){
   if(chOther) document.getElementById('fChannelOther').value = chOther;
   wireLocationPicker('f');
   wireContactPicker('f');
+  if(editing && editing.status==='lost') wireLostReason('fl', editing.lostReason);
   wireChips('fEventType', false, function(){});
   wireOtherBox('fEventType', 'fEventTypeOther', ['Other']);
   wireChips('fChannel', false, function(){});
@@ -1898,7 +1904,28 @@ function openInquiryForm(prefill, editId){
     }
     note.textContent = txt; note.style.display = txt ? '' : 'none';
   }
-  wireChips('fInquiryType', false, syncClientBoxes);
+  // Editing: changing the inquiry type can de-link the inquiry from its client ID, so ask first; on Yes the
+  // client ID is cleared and has to be picked again, on Cancel the previous type is put back.
+  var prevType = f.inquiryType;
+  function setTypeChip(v){ document.querySelectorAll('#fInquiryType .chip').forEach(function(b){ b.classList.toggle('sel', b.dataset.val===v); }); }
+  wireChips('fInquiryType', false, function(t){
+    if(t===prevType){ syncClientBoxes(); return; }
+    if(editing && cliPick.sel && cliPick.sel!=='__new'){
+      var c = clientById(cliPick.sel);
+      var others = DB.inquiries.filter(function(x){ return x!==editing && x.clientId===cliPick.sel; }).length +
+        DB.bookings.filter(function(b){ return b!==ownBooking && b.clientId===cliPick.sel; }).length;
+      confirmModal({
+        title:'Change the inquiry type?',
+        warn:'This inquiry is linked to client ID '+cliPick.sel+(c && c.name ? ' ('+c.name+')' : '')+'. Changing the type from '+(prevType||'—')+' to '+(t||'—')+' could de-link it from that client'+(others ? ' and the '+others+' other record'+(others===1?'':'s')+' that share the ID' : '')+'.',
+        message:'Do you want to go ahead? The client ID will be cleared so you can pick it again.',
+        okText:'Yes, change it', cancelText:'Keep '+(prevType||'as is'),
+        onOk:function(){ prevType = t; cliPick.sel = ''; syncClientBoxes(); toast('Client ID cleared — pick it again'); },
+        onCancel:function(){ setTypeChip(prevType); syncClientBoxes(); }
+      });
+      return;
+    }
+    prevType = t; syncClientBoxes();
+  });
   nameEl.addEventListener('input', syncClientBoxes); phoneEl.addEventListener('input', syncClientBoxes);
   syncClientBoxes();
   document.getElementById('fEventDate').addEventListener('change', checkFormConflict);
@@ -1951,6 +1978,8 @@ function openInquiryForm(prefill, editId){
     if(!channel){ toast('Pick an enquiry channel'); return; }
     if(!inquiryType){ toast('Pick an inquiry type'); return; }
     if((inquiryType==='Repeat Client' || editing) && !cliPick.sel){ toast('Pick the client ID, or create a new one'); return; }
+    var lostR = (editing && editing.status==='lost') ? readLostReason('fl') : null;
+    if(lostR && lostR.error){ toast(lostR.error); return; }
     var refName = document.getElementById('fRefFilter').value.trim();
     if(inquiryType==='Referral' && !refPick.sel){ toast('Pick who referred them'); return; }
     if(inquiryType==='Referral' && refPick.sel==='__new' && !refName){ toast('Type the referrer\'s name in the search box'); return; }
@@ -1975,6 +2004,7 @@ function openInquiryForm(prefill, editId){
         editing.location = location; editing.area = area; editing.partyHall = partyHall;
         editing.eventType = eventType; editing.channel = channel; editing.inquiryType = inquiryType;
         editing.clientId = clientId; editing.referredByClientId = ref.id; editing.referredByName = ref.name;
+        if(lostR) editing.lostReason = lostR.value;
         editing.eventDate = eventDate; editing.eventTime = document.getElementById('fEventTime').value;
         editing.notes = document.getElementById('fNotes').value.trim(); editing.updatedAt = nowIso();
         if(ownBooking){
@@ -2044,6 +2074,7 @@ function openInquiryDetail(id){
       '<div class="kv"><span class="k">Channel</span><span class="v">'+esc(i.channel||'—')+'</span></div>' +
       '<div class="kv"><span class="k">Inquiry type</span><span class="v">'+esc(i.inquiryType||'—')+'</span></div>' +
       '<div class="kv"><span class="k">Client ID</span><span class="v">'+esc(i.clientId||'—')+(i.clientId?' <span style="opacity:.65">· '+esc(clientSummary(i.clientId))+'</span>':'')+'</span></div>' +
+      (i.status==='lost' ? '<div class="kv"><span class="k">Lost reason</span><span class="v">'+esc(lostReasonLabel(i.lostReason))+' <button class="btn ghost sm" style="margin-left:6px;" onclick="editLostReason(\''+i.id+'\')">Edit</button></span></div>' : '') +
       (i.referredByClientId || i.referredByName ? '<div class="kv"><span class="k">Referred by</span><span class="v">'+esc(i.referredByClientId ? (i.referredByClientId+' · '+((clientById(i.referredByClientId)||{}).name||i.referredByName||'')) : i.referredByName)+'</span></div>' : '') +
       '<div class="kv"><span class="k">Inquiry date</span><span class="v">'+fmtDate(i.inquiryDate)+'</span></div>' +
       (i.notes ? '<div class="kv"><span class="k">Notes</span><span class="v" style="text-align:right;max-width:60%;">'+esc(i.notes)+'</span></div>' : '') +
@@ -2114,16 +2145,48 @@ function markFollowupDone(fid, inqId, refreshListOnly){
   if(refreshListOnly){ if(renderers[currentTab]) renderers[currentTab](); toast('Marked done'); }
   else { openInquiryDetail(inqId); }
 }
-function markInquiryLost(id){
-  confirmModal({
-    title:'Mark as lost?', message:'This inquiry will be moved to Lost. You can still find it under the Lost filter and reopen it later.',
-    okText:'Mark lost', danger:true,
-    onOk:function(){
-      var i = DB.inquiries.find(function(x){return x.id===id;});
-      i.status='lost'; saveData(); closeSheet(); renderInquiries(); toast('Inquiry marked lost');
-    }
-  });
+/* ---- Lost reason: Price, Date taken, No reply, Went elsewhere, or Other (typed). Asked when an inquiry is
+   marked lost; editable later from the inquiry detail or the edit form. Stored as inquiry.lostReason
+   ("Other: <text>" for typed reasons). ---- */
+function lostReasonHtml(pfx, current){
+  current = current || '';
+  var sel = current ? (LOST_REASONS.indexOf(current)>-1 ? current : 'Other') : '';
+  return '<div class="field"><label>Why was it lost?</label>' + chips(pfx+'Reason', LOST_REASONS, sel) +
+    otherBox(pfx+'ReasonOther', 'Type the reason', sel==='Other') + '</div>';
 }
+function wireLostReason(pfx, current){
+  wireChips(pfx+'Reason', false, function(){});
+  wireOtherBox(pfx+'Reason', pfx+'ReasonOther', ['Other']);
+  if(current && LOST_REASONS.indexOf(current)===-1) document.getElementById(pfx+'ReasonOther').value = String(current).replace(/^Other:\s*/,'');
+}
+function readLostReason(pfx){
+  var v = chipValueWithOther(pfx+'Reason', pfx+'ReasonOther', ['Other']);
+  if(v==='Other') return {error:'Type the reason, or pick one of the options'};
+  return v ? {value:v} : {error:'Pick why the inquiry was lost'};
+}
+function lostReasonLabel(r){ return r ? String(r).replace(/^Other:\s*/,'') : 'No reason recorded'; }
+function openLostReasonModal(id, isEdit){
+  var i = DB.inquiries.find(function(x){return x.id===id;});
+  if(!i) return;
+  var back = document.getElementById('modalBack'), box = document.getElementById('modalBox');
+  box.innerHTML = '<h3>'+(isEdit ? 'Why was it lost?' : 'Mark as lost?')+'</h3>' +
+    (isEdit ? '' : '<p>This inquiry will be moved to Lost. You can still find it under the Lost filter and reopen it later.</p>') +
+    lostReasonHtml('ml', i.lostReason) +
+    '<div class="btnrow"><button class="btn ghost" id="mCancel">Cancel</button><button class="btn '+(isEdit?'primary':'danger')+'" id="mOk">'+(isEdit?'Save reason':'Mark lost')+'</button></div>';
+  back.hidden = false;
+  wireLostReason('ml', i.lostReason);
+  document.getElementById('mCancel').onclick = function(){ back.hidden = true; };
+  document.getElementById('mOk').onclick = function(){
+    var r = readLostReason('ml');
+    if(r.error){ toast(r.error); return; }
+    back.hidden = true;
+    i.lostReason = r.value; i.updatedAt = nowIso();
+    if(isEdit){ saveData(); openInquiryDetail(id); if(renderers[currentTab]) renderers[currentTab](); toast('Reason saved'); return; }
+    i.status = 'lost'; saveData(); closeSheet(); renderInquiries(); toast('Inquiry marked lost');
+  };
+}
+function markInquiryLost(id){ openLostReasonModal(id, false); }
+function editLostReason(id){ openLostReasonModal(id, true); }
 
 /* ---- Follow-up form (new, or edit an existing one when fid is given) ---- */
 function openFollowupForm(inquiryId, fid, backTo){
@@ -3095,7 +3158,7 @@ function renderSearchResults(q){
     box.innerHTML = emptyState('Search everything','Type a name, phone number, email, location, event type, channel or note to find it across inquiries, bookings, resources and follow-ups.');
     return;
   }
-  var inqFields = ['name','phone','altPhone','email','partyHall','location','area','eventType','channel','inquiryType','notes','inquiryDate','eventDate','status','clientId','referredByClientId','referredByName'];
+  var inqFields = ['name','phone','altPhone','email','partyHall','location','area','eventType','channel','inquiryType','notes','inquiryDate','eventDate','status','clientId','referredByClientId','referredByName','lostReason'];
   var bkFields = ['name','phone','altPhone','partyHall','location','area','eventType','channel','notes','eventDate','bookingDate','status','clientId'];
   var resFields = ['name','notes','type'];
 
@@ -3430,6 +3493,7 @@ function exportExcelBackup(){
       'Email': i.email||'', 'Location': i.location, 'Event Type': i.eventType, 'Event Date': i.eventDate, 'Event Time': i.eventTime||'',
       'Channel': i.channel, 'Inquiry Type': i.inquiryType, 'Status': i.status, 'Notes': i.notes||'',
       'Party Hall': i.partyHall||'', 'Area': i.area||'',
+      'Lost Reason': i.status==='lost' ? lostReasonLabel(i.lostReason) : '',
       'Referred By Client ID': i.referredByClientId||'', 'Referred By': i.referredByClientId ? ((clientById(i.referredByClientId)||{}).name || i.referredByName || '') : (i.referredByName||'')
     };
   });
@@ -3670,7 +3734,8 @@ function restoreFromExcelFile(file){
           email:r['Email']||'', location:r['Location']||'', eventType:r['Event Type']||'', eventDate:r['Event Date']||'', eventTime:String(r['Event Time']||''),
           channel:r['Channel']||'', inquiryType:r['Inquiry Type']||'New Client', status:r['Status']||'open', notes:r['Notes']||'',
           partyHall:r['Party Hall']||'', area:r['Area']||'',
-          clientId:String(r['Client ID']||''), referredByClientId:String(r['Referred By Client ID']||''), referredByName:String(r['Referred By']||'')
+          clientId:String(r['Client ID']||''), referredByClientId:String(r['Referred By Client ID']||''), referredByName:String(r['Referred By']||''),
+          lostReason: (function(v){ v = String(v||''); return !v || v==='No reason recorded' ? '' : (LOST_REASONS.indexOf(v)>-1 ? v : 'Other: '+v); })(r['Lost Reason'])
         };
       });
 
@@ -3784,9 +3849,289 @@ function init(){
   });
 }
 
+/* ================================ INSIGHTS ================================
+   Five pages opened from the Home dashboard (and the side menu): Lead conversion, Seasonality vs capacity,
+   Profit & pricing, Cash & clients, Data quality. Each metric is numbered (1–19, the numbering used in the
+   BDM report) and every tile or table row drills down to the inquiries or bookings behind it.
+   Event margin = booking value net of discounts − its recorded expenses − the equipment and transport charge
+   for its event type (Settings → allocation); no equipment charge when the kit was rented. */
+var INSIGHT_SECTIONS = [
+  {key:'lead', label:'Lead Conversion', icon:'📈'},
+  {key:'season', label:'Seasonality vs Capacity', icon:'📅'},
+  {key:'profit', label:'Profit & Pricing', icon:'💰'},
+  {key:'cash', label:'Cash & Clients', icon:'🤝'},
+  {key:'quality', label:'Data Quality', icon:'🧹'}
+];
+var insightSection = 'lead';
+var INS_DRILL = {};
+// Seasonal pattern of bookings (share of an average month) from the 2017–2025 calendar analysis, and the
+// planning level (bookings a year). Both can be changed on the Seasonality page.
+var DEFAULT_FORECAST = {level: 91.3, si: [1.01, 1.91, 0.82, 0.88, 0.90, 1.24, 0.43, 1.21, 1.18, 0.74, 1.14, 0.54]};
+var DEFAULT_ADDON_TYPES = ['dance', 'photo', 'dry ice', 'fog', '360', 'travel'];
+var DEFAULT_RENT_TYPES = ['equipment rental', 'audio rent', 'rent'];
+var MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+function insSettings(){
+  var s = DB.settings;
+  if(!s.forecast || typeof s.forecast!=='object') s.forecast = {level: DEFAULT_FORECAST.level, si: DEFAULT_FORECAST.si.slice()};
+  if(!(Number(s.weddingFloor)>0)) s.weddingFloor = 12000;
+  if(!(Number(s.kitSets)>0)) s.kitSets = 3;
+  return s;
+}
+function typeMatches(type, words){ var t = String(type||'').toLowerCase(); return words.some(function(w){ return t.indexOf(w)>-1; }); }
+function isRentType(t){ return typeMatches(t, DEFAULT_RENT_TYPES); }
+function isAddonType(t){ return !isRentType(t) && typeMatches(t, DEFAULT_ADDON_TYPES); }
+function allocFor(b){ var a = DB.settings.eventTypeAlloc && DB.settings.eventTypeAlloc[b.eventType]; return a || DEFAULT_ALLOC[b.eventType] || DEFAULT_ALLOC.Other; }
+function eventEconomics(b){
+  var ex = expensesFor(b.id), alloc = allocFor(b);
+  var rented = ex.some(function(e){ return isRentType(e.type); });
+  var addon = ex.filter(function(e){ return isAddonType(e.type); }).reduce(function(s,e){ return s+(Number(e.amount)||0); },0);
+  var equip = rented ? 0 : (Number(alloc.equip)||0), trans = Number(alloc.transport)||0;
+  var value = bookingNet(b), costs = expenseTotal(ex), cm = value - costs - equip - trans;
+  return {b:b, value:value, costs:costs, equip:equip, trans:trans, charges:equip+trans, cm:cm, pct: value ? 100*cm/value : 0,
+          rented:rented, addon:addon, hasAddon:addon>0, costed:ex.length>0};
+}
+function costedEvents(){ return liveBookings().map(eventEconomics).filter(function(e){ return e.costed; }); }
+function sumBy(list, f){ return list.reduce(function(s,x){ return s+(Number(f(x))||0); },0); }
+function medianOf(arr){ var a = arr.filter(function(x){ return isFinite(x); }).slice().sort(function(x,y){return x-y;}); if(!a.length) return null; var m = Math.floor(a.length/2); return a.length%2 ? a[m] : (a[m-1]+a[m])/2; }
+function pctTxt(x, d){ return x==null || !isFinite(x) ? '—' : x.toFixed(d==null?0:d)+'%'; }
+function monthKey(d){ return String(d||'').slice(0,7); }
+function addMonths(ym, k){ var y = Number(ym.slice(0,4)), m = Number(ym.slice(5,7))-1+k; y += Math.floor(m/12); m = ((m%12)+12)%12; return y+'-'+('0'+(m+1)).slice(-2); }
+function ymLabel(ym){ return MONTHS_SHORT[Number(ym.slice(5,7))-1]+' '+ym.slice(2,4); }
+function bookingForInq(i){ return DB.bookings.find(function(b){ return b.inquiryId===i.id && isLiveBooking(b); }); }
+function leadDays(i){ return (i.inquiryDate && i.eventDate) ? daysBetween(i.inquiryDate, i.eventDate) : null; }
+
+// ---- drill-down registry: each tile/row registers what it is made of
+function drill(kind, title, list, note){ var k = 'd'+Object.keys(INS_DRILL).length; INS_DRILL[k] = {kind:kind, title:title, list:list, note:note||''}; return k; }
+function openInsightDrill(k){
+  var d = INS_DRILL[k]; if(!d) return;
+  var html = (d.note ? '<div class="hint" style="margin:0 0 10px;">'+esc(d.note)+'</div>' : '');
+  if(d.kind==='inquiries') html += inquiriesTableHtml(d.list);
+  else if(d.kind==='events') html += eventsMarginTableHtml(d.list);
+  else html += bookingsTableHtml(d.list);
+  openSheet(d.title, html);
+}
+function eventsMarginTableHtml(list){
+  if(!list.length) return emptyState('Nothing here','No events match this metric yet.');
+  var rows = list.slice().sort(function(a,b){ return a.cm - b.cm; }).map(function(e){
+    var b = e.b, bad = e.cm < 0;
+    return '<tr onclick="openBookingDetail(\''+b.id+'\')">' +
+      '<td>'+fmtDateShort(b.eventDate)+'</td><td>'+esc(b.name)+'</td><td>'+esc(b.eventType)+'</td>' +
+      '<td class="num">'+fmtMoney(e.value)+'</td><td class="num">'+fmtMoney(e.costs)+'</td><td class="num">'+fmtMoney(e.charges)+(e.rented?' <span style="opacity:.6">(rented kit)</span>':'')+'</td>' +
+      '<td class="num" style="'+(bad?'color:var(--warn);font-weight:700':'')+'">'+fmtMoney(e.cm)+'</td><td class="num" style="'+(bad?'color:var(--warn);font-weight:700':'')+'">'+pctTxt(e.pct)+'</td></tr>';
+  }).join('');
+  var v = sumBy(list,function(e){return e.value;}), cm = sumBy(list,function(e){return e.cm;});
+  return '<div style="overflow-x:auto;"><table class="dtable"><thead><tr><th>Date</th><th>Client</th><th>Event Type</th><th class="num">Value</th><th class="num">Expenses</th><th class="num">Equip.+transport charge</th><th class="num">Margin</th><th class="num">Margin %</th></tr></thead><tbody>'+rows+'</tbody>' +
+    '<tfoot><tr><td colspan="8">'+list.length+' event(s) · value '+fmtMoney(v)+' · margin '+fmtMoney(cm)+' ('+pctTxt(v?100*cm/v:null)+')</td></tr></tfoot></table></div>';
+}
+
+// ---- building blocks
+function insTile(no, label, val, sub, dk){
+  var click = dk ? ' onclick="openInsightDrill(\''+dk+'\')" style="cursor:pointer;"' : '';
+  return '<div class="tile"'+click+'><div class="tlabel"><span class="insno">'+no+'</span>'+esc(label)+'</div><div class="tval num">'+val+'</div><div class="tsub">'+esc(sub)+(dk?' · tap for events':'')+'</div></div>';
+}
+function insHead(no, title, sub){ return '<div class="section-title"><span class="insno">'+no+'</span>'+esc(title)+'</div>'+(sub?'<div class="hint" style="margin:-4px 0 8px;">'+esc(sub)+'</div>':''); }
+function insTable(head, rows, foot){
+  return '<div class="card" style="padding:6px 8px;margin-bottom:14px;overflow-x:auto;"><table class="dtable"><thead><tr>'+head.map(function(h,i){ return '<th'+(i?' class="num"':'')+'>'+esc(h)+'</th>'; }).join('')+'</tr></thead><tbody>' +
+    (rows.length ? rows.map(function(r){ return '<tr'+(r.dk?' onclick="openInsightDrill(\''+r.dk+'\')"':'')+'>'+r.cells.map(function(c,i){ return '<td'+(i?' class="num"':'')+(r.warn&&i===r.warn?' style="color:var(--warn);font-weight:700"':'')+'>'+c+'</td>'; }).join('')+'</tr>'; }).join('')
+      : '<tr><td colspan="'+head.length+'" style="color:var(--ink-dim)">No data yet</td></tr>') +
+    '</tbody>'+(foot?'<tfoot><tr><td colspan="'+head.length+'">'+foot+'</td></tr></tfoot>':'')+'</table></div>';
+}
+
+function openInsights(key){ if(key) insightSection = key; nav('insights'); }
+function renderInsights(){
+  var el = document.getElementById('view-insights'); if(!el) return;
+  insSettings(); INS_DRILL = {};
+  var sec = INSIGHT_SECTIONS.find(function(x){ return x.key===insightSection; }) || INSIGHT_SECTIONS[0];
+  var body = {lead:insLead, season:insSeason, profit:insProfit, cash:insCash, quality:insQuality}[sec.key]();
+  el.innerHTML =
+    '<div class="hello"><h2>'+sec.icon+' '+esc(sec.label)+'</h2><p>Tap any number or row to see the events behind it. <a href="#" onclick="nav(\'dashboard\');return false;">← Home</a></p>' +
+      '<div class="qchips">' + INSIGHT_SECTIONS.map(function(x){ return '<button class="qchip'+(x.key===sec.key?' on':'')+'" onclick="openInsights(\''+x.key+'\')">'+x.icon+' '+esc(x.label)+'</button>'; }).join('') + '</div></div>' +
+    body;
+}
+
+// ---- 1–6 Lead conversion
+function convStats(list){
+  var conv = list.filter(function(i){ return i.status==='converted'; }), lost = list.filter(function(i){ return i.status==='lost'; });
+  var dec = conv.length + lost.length;
+  return {n:list.length, conv:conv.length, lost:lost.length, open:list.length-dec, dec:dec, rate: dec ? 100*conv.length/dec : null};
+}
+function insLead(){
+  // Rolling 30-day windows by inquiry date, so the figure is meaningful on any day of the month.
+  var inq = DB.inquiries, t0 = todayStr(), d30 = new Date(Date.now()-30*86400000).toISOString().slice(0,10), d60 = new Date(Date.now()-60*86400000).toISOString().slice(0,10);
+  var tm = inq.filter(function(i){ return i.inquiryDate > d30 && i.inquiryDate <= t0; }), lm = inq.filter(function(i){ return i.inquiryDate > d60 && i.inquiryDate <= d30; });
+  var a = convStats(inq), t = convStats(tm), l = convStats(lm);
+  var decided = inq.filter(function(i){ return i.status==='converted' || i.status==='lost'; });
+  var html = '<div class="tiles">' +
+    insTile(1, 'Conversion, last 30 days', pctTxt(t.rate), t.conv+' of '+t.dec+' decided · previous 30 days '+pctTxt(l.rate), drill('inquiries','Inquiries received in the last 30 days', tm)) +
+    insTile(1, 'Conversion, all time', pctTxt(a.rate), a.conv+' booked · '+a.lost+' lost · '+a.open+' open', drill('inquiries','All decided inquiries', decided)) +
+  '</div>';
+  // 2 channels
+  var chans = {}; inq.forEach(function(i){ var c = i.channel||'(none)'; (chans[c]=chans[c]||[]).push(i); });
+  var rows = Object.keys(chans).map(function(c){
+    var L = chans[c], st = convStats(L), bks = L.map(bookingForInq).filter(Boolean), avg = bks.length ? sumBy(bks,bookingNet)/bks.length : 0;
+    return {n:L.length, dk: drill('inquiries','Inquiries from '+c, L), cells:[esc(c), L.length, st.conv, st.lost, st.open, pctTxt(st.rate), bks.length?fmtMoney(avg):'—', st.dec?fmtMoney(sumBy(bks,bookingNet)/st.dec):'—']};
+  }).sort(function(x,y){ return y.n-x.n; });
+  html += insHead(2, 'Leads by channel', 'Value per decided lead = value of bookings ÷ (booked + lost).') +
+    insTable(['Channel','Leads','Booked','Lost','Open','Conv.','Avg booking','Per decided lead'], rows);
+  // 3 lost reasons
+  var lost = inq.filter(function(i){ return i.status==='lost'; }), byR = {};
+  lost.forEach(function(i){ var r = i.lostReason ? (LOST_REASONS.indexOf(i.lostReason)>-1 ? i.lostReason : 'Other') : 'No reason recorded'; (byR[r]=byR[r]||[]).push(i); });
+  html += insHead(3, 'Why leads were lost') + insTable(['Reason','Leads','Share'], Object.keys(byR).sort(function(x,y){ return byR[y].length-byR[x].length; }).map(function(r){
+    return {dk: drill('inquiries','Lost — '+r, byR[r]), warn: r==='No reason recorded' ? 1 : 0, cells:[esc(r), byR[r].length, pctTxt(100*byR[r].length/lost.length)]};
+  }), lost.length+' lost lead(s)');
+  // 4 lead time
+  var withLt = inq.filter(function(i){ return leadDays(i)!=null && leadDays(i)>=0; });
+  var lts = withLt.map(leadDays), med = medianOf(lts), wk = withLt.filter(function(i){ return leadDays(i)<=7; });
+  html += insHead(4, 'Lead time (inquiry → event)') + '<div class="tiles">' +
+    insTile(4, 'Median lead time', med==null?'—':Math.round(med)+' days', withLt.length+' inquiries with an event date', drill('inquiries','Inquiries by lead time', withLt)) +
+    insTile(4, 'Within a week', pctTxt(withLt.length?100*wk.length/withLt.length:null), wk.length+' leads needed a reply within days', drill('inquiries','Events within 7 days of the inquiry', wk)) +
+  '</div>' + insTable(['Channel','Median days','Leads'], Object.keys(chans).map(function(c){
+    var L = chans[c].filter(function(i){ return leadDays(i)!=null && leadDays(i)>=0; }), md = medianOf(L.map(leadDays));
+    return {dk: drill('inquiries','Lead time — '+c, L), cells:[esc(c), md==null?'—':Math.round(md), L.length]};
+  }));
+  // 5 inquiry type
+  html += insHead(5, 'New vs repeat vs referral') + insTable(['Type','Leads','Share','Conv.','Avg booking'], INQUIRY_TYPES.map(function(tp){
+    var L = inq.filter(function(i){ return (i.inquiryType||'New Client')===tp; }), st = convStats(L), bks = L.map(bookingForInq).filter(Boolean);
+    return {dk: drill('inquiries', tp+' inquiries', L), cells:[tp, L.length, pctTxt(inq.length?100*L.length/inq.length:null), pctTxt(st.rate), bks.length?fmtMoney(sumBy(bks,bookingNet)/bks.length):'—']};
+  }));
+  // 6 referrers
+  var refs = {}; inq.forEach(function(i){ var k = i.referredByClientId || (i.referredByName ? 'name:'+i.referredByName : ''); if(k) (refs[k]=refs[k]||[]).push(i); });
+  html += insHead(6, 'Top referrers') + insTable(['Referrer','Referrals','Booked'], Object.keys(refs).sort(function(x,y){ return refs[y].length-refs[x].length; }).slice(0,10).map(function(k){
+    var c = k.indexOf('name:')===0 ? null : clientById(k), lab = c ? (k+' · '+(c.name||'')) : k.replace(/^name:/,'')+' (not a client)';
+    return {dk: drill('inquiries','Referred by '+lab, refs[k]), cells:[esc(lab), refs[k].length, refs[k].filter(function(i){ return i.status==='converted'; }).length]};
+  }), 'Recorded when the inquiry type is Referral');
+  return html;
+}
+
+// ---- 7–9 Seasonality vs capacity
+function insSeason(){
+  var s = insSettings(), f = s.forecast, live = liveBookings(), m0 = todayStr().slice(0,7);
+  var html = insHead(7, 'Bookings vs forecast, this month and the next 5', 'Forecast = '+f.level+' bookings a year × the month\'s seasonal index ÷ 12 (pattern from the 2017–2025 calendar).') +
+    insTable(['Month','Booked','Forecast','Gap'], [0,1,2,3,4,5].map(function(k){
+      var ym = addMonths(m0,k), L = live.filter(function(b){ return monthKey(b.eventDate)===ym; }), fc = f.level/12*(Number(f.si[Number(ym.slice(5,7))-1])||1), gap = L.length-fc;
+      return {dk: drill('bookings','Bookings in '+ymLabel(ym), L), warn: gap<0 && k===0 ? 3 : 0, cells:[ymLabel(ym), L.length, fc.toFixed(1), (gap>=0?'+':'')+gap.toFixed(1)]};
+    })) +
+    '<div class="card" style="margin-bottom:14px;"><div class="kv"><span class="k">Planning level (bookings a year)</span><span class="v"><input type="number" id="insLevel" value="'+f.level+'" style="width:90px;"></span></div>' +
+      '<div class="kv"><span class="k">Equipment sets (events on one day)</span><span class="v"><input type="number" id="insSets" value="'+(Number(s.kitSets)||3)+'" style="width:90px;"></span></div>' +
+      '<div class="kv"><span class="k">Wedding price floor (₹)</span><span class="v"><input type="number" id="insFloor" value="'+(Number(s.weddingFloor)||12000)+'" style="width:90px;"></span></div>' +
+      '<button class="btn ghost sm" style="margin-top:8px;" onclick="saveForecastLevel()">Save</button><div class="hint">Update the level every quarter from the bookings actually made.</div></div>';
+  // 8 next 90 days
+  var t = todayStr(), end = new Date(Date.now()+90*86400000).toISOString().slice(0,10);
+  var next = live.filter(function(b){ return b.status!=='cancelled' && b.eventDate>=t && b.eventDate<=end; }).sort(byDateAsc('eventDate'));
+  var byDay = {}; next.forEach(function(b){ (byDay[b.eventDate]=byDay[b.eventDate]||[]).push(b); });
+  var sets = Number(s.kitSets)||3;
+  var multi = []; Object.keys(byDay).forEach(function(d){ if(byDay[d].length>1) multi = multi.concat(byDay[d]); });
+  var over = []; Object.keys(byDay).forEach(function(d){ if(byDay[d].length>sets) over = over.concat(byDay[d]); });
+  html += insHead(8, 'Next 90 days') + '<div class="tiles">' +
+    insTile(8, 'Booked event days', Object.keys(byDay).length, next.length+' events · '+(90-Object.keys(byDay).length)+' free days', drill('bookings','Events in the next 90 days', next)) +
+    insTile(8, 'Days with 2+ events', Object.keys(byDay).filter(function(d){ return byDay[d].length>1; }).length, over.length ? 'more events than the '+sets+' equipment sets on some days' : 'within the '+sets+' equipment sets', drill('bookings','Days with more than one event', multi)) +
+  '</div>';
+  // 9 lean months
+  var lean = [];
+  for(var k=0;k<12;k++){ var ym = addMonths(m0,k), mi = Number(ym.slice(5,7)); if(mi===7||mi===10||mi===12) lean.push(ym); }
+  html += insHead(9, 'Lean months ahead (July, October, December)', 'Weddings are quiet then; corporate events and birthdays are not, so market those.') +
+    insTable(['Month','Booked','Forecast','Corporate','Birthday'], lean.map(function(ym){
+      var L = live.filter(function(b){ return monthKey(b.eventDate)===ym; }), fc = f.level/12*(Number(f.si[Number(ym.slice(5,7))-1])||1);
+      return {dk: drill('bookings','Bookings in '+ymLabel(ym), L), cells:[ymLabel(ym), L.length, fc.toFixed(1), L.filter(function(b){ return /corporate/i.test(b.eventType); }).length, L.filter(function(b){ return /birthday/i.test(b.eventType); }).length]};
+    }));
+  return html;
+}
+function saveForecastLevel(){
+  var v = Number(document.getElementById('insLevel').value), k = Number(document.getElementById('insSets').value), fl = Number(document.getElementById('insFloor').value);
+  if(!(v>0) || !(k>0) || !(fl>0)){ toast('Enter positive numbers'); return; }
+  var s = insSettings(); s.forecast.level = v; s.kitSets = k; s.weddingFloor = fl; saveData(); renderInsights(); toast('Saved');
+}
+
+// ---- 10–15 Profit & pricing
+function insProfit(){
+  var s = insSettings(), floor = Number(s.weddingFloor)||12000, live = liveBookings();
+  var weds = live.filter(function(b){ return /wedding/i.test(b.eventType); }), below = weds.filter(function(b){ return bookingNet(b) < floor; });
+  var ev = costedEvents(), wa = ev.filter(function(e){ return e.hasAddon; }), wo = ev.filter(function(e){ return !e.hasAddon; });
+  function cmPct(L){ var v = sumBy(L,function(e){return e.value;}); return v ? 100*sumBy(L,function(e){return e.cm;})/v : null; }
+  var losses = ev.filter(function(e){ return e.cm<0; });
+  var html = '<div class="tiles">' +
+    insTile(10, 'Average booking value', fmtMoney(live.length?sumBy(live,bookingNet)/live.length:0), live.length+' bookings (net of discounts)', drill('bookings','All bookings', live)) +
+    insTile(10, 'Weddings below '+fmtMoney(floor), below.length+' of '+weds.length, pctTxt(weds.length?100*below.length/weds.length:null)+' of weddings · price floor', drill('bookings','Weddings below '+fmtMoney(floor), below)) +
+    insTile(11, 'Events with add-ons', pctTxt(ev.length?100*wa.length/ev.length:null), wa.length+' of '+ev.length+' costed events', drill('events','Events with priced add-ons', wa)) +
+    insTile(11, 'Margin: add-ons vs none', pctTxt(cmPct(wa))+' vs '+pctTxt(cmPct(wo)), 'with priced add-ons vs without', drill('events','Events without add-ons', wo)) +
+    insTile(12, 'Margin, all costed events', pctTxt(cmPct(ev)), fmtMoney(sumBy(ev,function(e){return e.cm;}))+' over '+ev.length+' events', drill('events','Margin per event', ev, 'Margin = value − recorded expenses − equipment and transport charge. Lowest first.')) +
+    insTile(12, 'Events making a loss', losses.length, losses.length ? 'lowest '+fmtMoney(Math.min.apply(null, losses.map(function(e){return e.cm;}))) : 'none', drill('events','Events making a loss', losses)) +
+  '</div>';
+  // 13 by event type
+  var types = {}; ev.forEach(function(e){ (types[e.b.eventType||'Other']=types[e.b.eventType||'Other']||[]).push(e); });
+  html += insHead(13, 'Profit by event type', 'Events with at least one recorded expense.') + insTable(['Event type','Events','Avg value','Avg margin','Margin %'], Object.keys(types).sort(function(x,y){ return types[y].length-types[x].length; }).map(function(k){
+    var L = types[k]; return {dk: drill('events', k+' events', L), cells:[esc(k), L.length, fmtMoney(sumBy(L,function(e){return e.value;})/L.length), fmtMoney(sumBy(L,function(e){return e.cm;})/L.length), pctTxt(cmPct(L))]};
+  }));
+  // 14 capital coverage at the planning level
+  var N = Number(s.forecast.level)||91, ownShare = ev.length ? ev.filter(function(e){ return !e.rented; }).length/ev.length : 1;
+  function cov(kind){
+    var K = Number(kind==='equipment'? s.equipmentTotalInvestment : s.transportTotalInvestment)||0, T = Number(kind==='equipment'? s.equipmentCycleYears : s.transportCycleYears)||1;
+    var L = live, charges = L.map(function(b){ var e = eventEconomics(b); return kind==='equipment' ? e.equip : e.trans; });
+    var avg = charges.length ? sumBy(charges,function(x){return x;})/charges.length : 0, need = (K/T)/(N*(kind==='equipment'?ownShare:1));
+    return {avg:avg, need:need, ratio: need ? avg/need : 0, list:L};
+  }
+  var ce = cov('equipment'), ct = cov('transport');
+  html += insHead(14, 'Vehicle and kit coverage', 'Average charge per booking against what replacement needs at '+N+' bookings a year.') + '<div class="tiles">' +
+    insTile(14, 'Vehicle', ct.ratio.toFixed(2)+'×', fmtMoney(ct.avg)+' charged vs '+fmtMoney(ct.need)+' needed per booking', drill('events','Transport charge per booking', ct.list.map(eventEconomics))) +
+    insTile(14, 'Equipment', ce.ratio.toFixed(2)+'×', fmtMoney(ce.avg)+' charged vs '+fmtMoney(ce.need)+' needed per booking', drill('events','Equipment charge per booking', ce.list.map(eventEconomics))) +
+  '</div>';
+  // 15 rented kit
+  var rented = ev.filter(function(e){ return e.rented; });
+  html += insHead(15, 'Rented-kit events') + '<div class="tiles">' +
+    insTile(15, 'Events on rented kit', rented.length, 'margin '+pctTxt(cmPct(rented))+' vs '+pctTxt(cmPct(ev.filter(function(e){ return !e.rented; })))+' on own kit', drill('events','Events on rented kit', rented)) +
+  '</div>';
+  return html;
+}
+
+// ---- 16–18 Cash & clients
+function insCash(){
+  var live = liveBookings(), t = todayStr();
+  var advPct = live.filter(function(b){ return bookingNet(b)>0; }).map(function(b){ return 100*(Number(b.advanceAmount)||0)/bookingNet(b); });
+  var noAdv = live.filter(function(b){ return !(Number(b.advanceAmount)>0); });
+  var html = '<div class="tiles">' +
+    insTile(16, 'Median advance', pctTxt(medianOf(advPct)), 'of the booking value', drill('bookings','Bookings and their advance', live)) +
+    insTile(16, 'Booked without an advance', noAdv.length, 'of '+live.length+' bookings', drill('bookings','Bookings without an advance', noAdv)) +
+  '</div>';
+  var over = live.filter(function(b){ return b.eventDate && b.eventDate < t && balanceDue(b)>0; });
+  var buckets = [['0–30 days',0,30],['31–60 days',31,60],['Over 60 days',61,100000]];
+  html += insHead(17, 'Overdue balances', 'Balance still due after the event date.') + insTable(['Days since the event','Bookings','Amount due'], buckets.map(function(bk){
+    var L = over.filter(function(b){ var d = daysBetween(b.eventDate, t); return d>=bk[1] && d<=bk[2]; });
+    return {dk: drill('bookings','Overdue '+bk[0], L), warn: L.length && bk[1]>30 ? 2 : 0, cells:[bk[0], L.length, fmtMoney(sumBy(L,balanceDue))]};
+  }), over.length+' booking(s) · '+fmtMoney(sumBy(over,balanceDue))+' to collect');
+  var dir = clientDirectory(), back = dir.filter(function(c){ return c.bookings>1; });
+  var val = {}; live.forEach(function(b){ if(b.clientId) val[b.clientId] = (val[b.clientId]||0) + bookingNet(b); });
+  html += insHead(18, 'Client base') + '<div class="tiles">' +
+    insTile(18, 'Clients', dir.length, 'distinct client IDs', drill('inquiries','All inquiries', DB.inquiries)) +
+    insTile(18, 'Returning clients', back.length, 'clients with 2+ bookings', drill('bookings','Bookings of returning clients', live.filter(function(b){ return back.some(function(c){ return c.id===b.clientId; }); }))) +
+  '</div>' + insTable(['Top clients by value','Bookings','Value'], Object.keys(val).sort(function(x,y){ return val[y]-val[x]; }).slice(0,8).map(function(id){
+    var c = clientById(id), L = live.filter(function(b){ return b.clientId===id; });
+    return {dk: drill('bookings', id+' · '+(c?c.name:''), L), cells:[esc(id+' · '+(c?c.name:'')), L.length, fmtMoney(val[id])]};
+  }));
+  return html;
+}
+
+// ---- 19 Data quality
+function insQuality(){
+  var t = todayStr(), live = liveBookings();
+  var checks = [
+    ['Past events with no expenses recorded', 'bookings', live.filter(function(b){ return b.eventDate && b.eventDate < t && !expensesFor(b.id).length; })],
+    ['Inquiries with no channel', 'inquiries', DB.inquiries.filter(function(i){ return !i.channel; })],
+    ['Lost inquiries with no reason', 'inquiries', DB.inquiries.filter(function(i){ return i.status==='lost' && !i.lostReason; })],
+    ['Inquiry dated after its booking', 'inquiries', DB.inquiries.filter(function(i){ var b = DB.bookings.find(function(x){ return x.inquiryId===i.id; }); return b && i.inquiryDate && b.bookingDate && i.inquiryDate > b.bookingDate; })],
+    ['Inquiries without a client ID', 'inquiries', DB.inquiries.filter(function(i){ return !i.clientId; })],
+    ['Bookings without a client ID', 'bookings', DB.bookings.filter(function(b){ return !b.clientId; })],
+    ['Bookings with no event date', 'bookings', live.filter(function(b){ return !b.eventDate; })],
+    ['Past events still marked confirmed', 'bookings', live.filter(function(b){ return b.status==='confirmed' && b.eventDate && b.eventDate < t; })]
+  ];
+  return insHead(19, 'Records to fix', 'Each row lists the records to open and correct; fixing them keeps every metric accurate.') +
+    insTable(['Check','Records'], checks.map(function(c){ return {dk: drill(c[1], c[0], c[2]), warn: c[2].length ? 1 : 0, cells:[esc(c[0]), c[2].length]}; }));
+}
+renderers.insights = renderInsights;
+
 // expose functions used by inline HTML handlers
 window.nav = nav; window.openInquiryForm = openInquiryForm; window.openInquiryDetail = openInquiryDetail;
-window.markFollowupDone = markFollowupDone; window.markInquiryLost = markInquiryLost;
+window.markFollowupDone = markFollowupDone; window.markInquiryLost = markInquiryLost; window.editLostReason = editLostReason;
 window.openFollowupForm = openFollowupForm; window.openGoogleDay = openGoogleDay; window.toggleDoneFollowups = toggleDoneFollowups; window.openConvertForm = openConvertForm;
 window.openBookingDetail = openBookingDetail; window.saveAllocation = saveAllocation;
 window.openPaymentForm = openPaymentForm; window.setBookingStatus = setBookingStatus; window.cancelBooking = cancelBooking;
@@ -3800,7 +4145,7 @@ window.adminResolveRequest = adminResolveRequest; window.openUserWorkspace = ope
 window.openChangePassword = openChangePassword;
 window.exportExcelBackup = exportExcelBackup;
 window.restoreFromFile = restoreFromFile; window.restoreFromExcelFile = restoreFromExcelFile; window.closeSheet = closeSheet; window.setBookingFilter = setBookingFilter;
-window.openTileDetail = openTileDetail;
+window.openTileDetail = openTileDetail; window.openInsights = openInsights; window.openInsightDrill = openInsightDrill; window.saveForecastLevel = saveForecastLevel;
 window.openSearchSheet = openSearchSheet;
 window.fabAction = fabAction; window.editInquiry = editInquiry; window.openBookingEditForm = openBookingEditForm;
 window.openCalendar = openCalendar; window.testCalendar = testCalendar; window.saveCalendarSettings = saveCalendarSettings;
