@@ -308,7 +308,8 @@ function wireClientPicker(pfx, o){
         (c.phone||'no phone')+' · '+c.inquiries+' inq · '+c.bookings+' booked');
     }).join('');
     if(!ranked.length) html += '<div class="hint" style="padding:10px 4px;margin:0;">No clients yet.</div>';
-    html += row('__new', '+', o.newLabel, o.newSub);
+    var newRow = row('__new', '+', o.newLabel, o.newSub);
+    html = o.newFirst ? newRow + html : html + newRow;
     list.innerHTML = html;
     Array.prototype.forEach.call(list.querySelectorAll('.list-row'), function(el){
       var pick = function(){ state.sel = el.getAttribute('data-id'); draw(); if(o.onChange) o.onChange(state.sel); };
@@ -1843,7 +1844,7 @@ function openInquiryForm(prefill, editId){
       otherBox('fChannelOther', 'Type the channel', chSel==='Others') + '</div>' +
     '<div class="field"><label>Inquiry type</label>' + chips('fInquiryType', INQUIRY_TYPES, f.inquiryType) +
       '<div class="hint" id="fCliNote"></div></div>' +
-    clientPickerHtml('fCli', 'Client ID', 'Closest matches to the name and phone above. Pick the client, or create a new ID if they aren\'t listed.') +
+    clientPickerHtml('fCli', 'Client ID', 'Create a new ID, or pick the client from the closest matches to the name and phone above.') +
     clientPickerHtml('fRef', 'Referred by', 'Search for the client who referred them. If the referrer isn\'t a client, type their name and pick the last option.') +
     '<div class="field"><label>Event date <span style="opacity:.6">(optional)</span></label><input type="date" id="fEventDate" value="'+esc(f.eventDate)+'"></div>' +
     '<div class="field"><label>Event start time <span style="opacity:.6">(optional)</span></label><input type="time" id="fEventTime" value="'+esc(f.eventTime)+'"></div>' +
@@ -1870,7 +1871,7 @@ function openInquiryForm(prefill, editId){
   var cliPick = wireClientPicker('fCli', {
     selected: f.inquiryType==='Repeat Client' ? f.clientId : '',
     getName: function(){ return nameEl.value; }, getPhone: function(){ return phoneEl.value; },
-    newLabel: 'Create a new client ID', newSub: 'Not in the list — give this client the next ID'
+    newLabel: 'Create a new client ID', newSub: 'Not in the list — give this client the next ID', newFirst: true
   });
   var refPick = wireClientPicker('fRef', {
     selected: f.referredByClientId || (f.referredByName ? '__new' : ''),
