@@ -3952,6 +3952,71 @@ function insHead(no, title, sub){
 function insGrid(cards){ return '<div class="insgrid">'+(cards.length ? cards.join('') : '<div class="hint">No data yet.</div>')+'</div>'; }
 var C_BOOK = 'var(--good)', C_LOST = 'var(--warn)', C_OPEN = 'var(--surface3)';
 
+// ---- other layouts (each row/bar/month/step drills down like a card)
+function tapAttr(dk){ return dk ? ' onclick="openInsightDrill(\''+dk+'\')" role="button" tabindex="0"' : ''; }
+function insNone(){ return '<div class="hint" style="margin:0 0 16px;">No data yet.</div>'; }
+function insPanel(inner, hint){ return '<div class="inspanel">'+inner+(hint===false ? '' : '<div class="itap">'+(hint||'Tap a row for its events ›')+'</div>')+'</div>'; }
+function segLegend(){
+  return '<div class="ilegend" style="margin:6px 0 0;"><span><b style="background:'+C_BOOK+'"></b>Booked</span><span><b style="background:'+C_LOST+'"></b>Lost</span><span><b style="background:'+C_OPEN+'"></b>Open</span></div>';
+}
+// compact table: cols [{h, num, w}], rows [{cells:[html], dk}]
+function insTable(cols, rows, foot){
+  if(!rows.length) return insNone();
+  var th = cols.map(function(c){ return '<th'+(c.num?' class="num"':'')+(c.w?' style="width:'+c.w+'"':'')+'>'+esc(c.h)+'</th>'; }).join('');
+  var tb = rows.map(function(r){ return '<tr'+tapAttr(r.dk)+'>'+r.cells.map(function(x,i){ return '<td'+(cols[i].num?' class="num"':'')+'>'+x+'</td>'; }).join('')+'</tr>'; }).join('');
+  return insPanel('<table class="instable"><thead><tr>'+th+'</tr></thead><tbody>'+tb+'</tbody></table>'+(foot||''));
+}
+// ranked bar list, always sorted highest first: items [{label, sub, v, txt, color, warn, dk}]
+function insRank(items, hint){
+  if(!items.length) return insNone();
+  var L = items.slice().sort(function(a,b){ return (b.v||0)-(a.v||0); });
+  var max = Math.max.apply(null, L.map(function(x){ return Math.abs(x.v)||0; })) || 1;
+  return insPanel(L.map(function(x){
+    var w = Math.max(0, Math.min(100, 100*(x.v||0)/max)), red = x.warn || x.v<0;
+    return '<div class="irank"'+tapAttr(x.dk)+'><div class="il">'+esc(x.label)+(x.sub?'<small>'+esc(x.sub)+'</small>':'')+'</div>' +
+      '<div class="ibar"><i style="width:'+w+'%;background:'+(x.color||'var(--primary)')+'"></i></div>' +
+      '<div class="iv2"'+(red?' style="color:var(--warn)"':'')+'>'+x.txt+'</div></div>';
+  }).join(''), hint);
+}
+// month strip: filled column = booked, dashed line = forecast. items [{label, v, fc, tag, dk}]
+function insMonths(items){
+  if(!items.length) return insNone();
+  var top = Math.max.apply(null, items.map(function(x){ return Math.max(x.v, x.fc); }))*1.15 || 1;
+  return insPanel('<div class="imonths" style="grid-template-columns:repeat('+items.length+',minmax(0,1fr))">'+items.map(function(x){
+    var ok = x.v >= x.fc;
+    return '<div class="imonth"'+tapAttr(x.dk)+'><div class="icol"><div class="ifill" style="height:'+(100*x.v/top)+'%;background:'+(ok?'var(--good)':'var(--primary)')+'"></div><div class="ifc" style="bottom:'+(100*x.fc/top)+'%"></div></div>' +
+      '<div class="iml">'+esc(x.label)+'</div><div class="imv">'+x.v+' of '+x.fc.toFixed(1)+'</div>'+(x.tag?'<div class="imt">'+esc(x.tag)+'</div>':'')+'</div>';
+  }).join('')+'</div><div class="ilegend" style="margin:0 0 2px;"><span><b style="background:var(--primary)"></b>Booked</span><span><b style="background:var(--good)"></b>At or above forecast</span><span><b style="background:none;border-top:2px dashed var(--ink-dim);height:0;width:12px;"></b>Forecast</span></div>', 'Tap a month for its bookings ›');
+}
+// bullet gauge: bar against an optional target line. rows [{label, v, max, target, txt, color, sub, dk}]
+function insGauges(rows, hint){
+  return insPanel(rows.map(function(r){
+    var max = r.max||1, w = Math.max(0, Math.min(100, 100*r.v/max)), col = r.color||'var(--primary)';
+    return '<div class="igauge"'+tapAttr(r.dk)+'><div class="ig1"><span>'+esc(r.label)+'</span><b style="color:'+col+'">'+r.txt+'</b></div>' +
+      '<div class="itrack"><i style="width:'+w+'%;background:'+col+'"></i>'+(r.target!=null ? '<span class="itgt" style="left:'+Math.min(100,100*r.target/max)+'%"></span>' : '')+'</div>' +
+      (r.sub?'<div class="isub">'+esc(r.sub)+'</div>':'')+'</div>';
+  }).join(''), hint);
+}
+// funnel for metric 1: inquiries → decided → booked
+function insFunnel(title, st, list, dtitle){
+  var n = st.n||1;
+  var dec = list.filter(function(i){ return i.status==='converted' || i.status==='lost'; }), bk = list.filter(function(i){ return i.status==='converted'; });
+  function step(cls, label, v, txt, dk){ return '<div class="ifs '+cls+'" style="width:'+(55+45*v/n)+'%"'+tapAttr(dk)+'><span>'+label+'</span><b>'+txt+'</b></div>'; }
+  return '<div class="inspanel ifunnel"><div class="ifh"><span class="insno">1</span>'+esc(title)+'</div>' +
+    step('s0', 'Inquiries', st.n, st.n, drill('inquiries', dtitle, list)) +
+    step('s1', 'Decided', st.dec, st.dec, drill('inquiries', dtitle+' — decided', dec)) +
+    step('s2', 'Booked', st.conv, st.conv+' · '+pctTxt(st.rate), drill('inquiries', dtitle+' — booked', bk)) +
+    '<div class="ifout">'+(st.n ? st.lost+' lost · '+st.open+' still open' : 'No inquiries yet')+'</div></div>';
+}
+// checklist with status chips; problems first. items [{label, n, dk}]
+function insChecklist(items){
+  var L = items.slice().sort(function(a,b){ return b.n-a.n; });
+  return insPanel(L.map(function(x){
+    var bad = x.n>0;
+    return '<div class="icheck"'+tapAttr(bad?x.dk:null)+'><span><span class="ic" style="color:var(--'+(bad?'warn':'good')+')">'+(bad?'!':'✓')+'</span>'+esc(x.label)+'</span><span class="ichip '+(bad?'warn':'good')+'">'+(bad ? x.n+' to fix' : 'all good')+'</span></div>';
+  }).join(''), 'Tap a check to open its records ›');
+}
+
 function openInsights(key){ if(key) insightSection = key; nav('insights'); }
 function renderInsights(){
   var el = document.getElementById('view-insights'); if(!el) return;
@@ -3959,10 +4024,10 @@ function renderInsights(){
   var sec = INSIGHT_SECTIONS.find(function(x){ return x.key===insightSection; }) || INSIGHT_SECTIONS[0];
   var body = {lead:insLead, season:insSeason, profit:insProfit, cash:insCash, quality:insQuality}[sec.key]();
   el.innerHTML =
-    '<div class="hello"><h2>'+sec.icon+' '+esc(sec.label)+'</h2><p>Tap any card to see the events behind it. <a href="#" onclick="nav(\'dashboard\');return false;">← Home</a></p>' +
+    '<div class="hello"><h2>'+sec.icon+' '+esc(sec.label)+'</h2><p>Tap any card, row, bar or month to see the events behind it. <a href="#" onclick="nav(\'dashboard\');return false;">← Home</a></p>' +
       '<div class="qchips">' + INSIGHT_SECTIONS.map(function(x){ return '<button class="qchip'+(x.key===sec.key?' on':'')+'" onclick="openInsights(\''+x.key+'\')">'+x.icon+' '+esc(x.label)+'</button>'; }).join('') + '</div></div>' +
     body;
-  el.querySelectorAll('.inscard[role=button]').forEach(function(c){ c.onkeydown = function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); c.click(); } }; });
+  el.querySelectorAll('[role=button]').forEach(function(c){ c.onkeydown = function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); c.click(); } }; });
 }
 
 // ---- 1–6 Lead conversion
@@ -3972,56 +4037,61 @@ function convStats(list){
   return {n:list.length, conv:conv.length, lost:lost.length, open:list.length-dec, dec:dec, rate: dec ? 100*conv.length/dec : null};
 }
 function monthName(ym){ return new Date(ym+'-01T00:00:00').toLocaleDateString('en-IN',{month:'long', year:'numeric'}); }
+function convRow(label, sub, list, dtitle){
+  var st = convStats(list);
+  return {dk: drill('inquiries', dtitle, list), cells: [
+    esc(label)+'<span class="sub">'+esc(sub)+'</span>',
+    list.length,
+    insBar([{v:st.conv,color:C_BOOK},{v:st.lost,color:C_LOST},{v:st.open,color:C_OPEN}], false)+'<span class="sub">'+st.conv+' / '+st.lost+' / '+st.open+'</span>',
+    pctTxt(st.rate)
+  ]};
+}
+var CONV_COLS = [{h:'', w:'36%'}, {h:'Leads', num:true, w:'15%'}, {h:'Booked / lost / open'}, {h:'Conv.', num:true, w:'16%'}];
 function insLead(){
   var inq = DB.inquiries, m = todayStr().slice(0,7), pm = addMonths(m,-1);
   var tm = inq.filter(function(i){ return monthKey(i.inquiryDate)===m; }), lm = inq.filter(function(i){ return monthKey(i.inquiryDate)===pm; });
-  var a = convStats(inq), t = convStats(tm), l = convStats(lm);
-  var decided = inq.filter(function(i){ return i.status==='converted' || i.status==='lost'; });
-  function convCard(label, st, list, title){
-    return insCard(1, label, pctTxt(st.rate), st.dec ? st.conv+' of '+st.dec+' decided leads booked' : (st.n ? 'no lead decided yet' : 'no inquiries yet'),
-      drill('inquiries', title, list), {extra: insBar([{v:st.conv,color:C_BOOK,label:'Booked'},{v:st.lost,color:C_LOST,label:'Lost'},{v:st.open,color:C_OPEN,label:'Open'}])});
-  }
-  var html = insHead(1, 'Conversion of decided leads', 'Booked ÷ (booked + lost), by the month the inquiry came in.') + insGrid([
-    convCard('This month · '+monthName(m), t, tm, 'Inquiries received in '+monthName(m)),
-    convCard('Last month · '+monthName(pm), l, lm, 'Inquiries received in '+monthName(pm)),
-    convCard('All inquiries to date', a, inq, 'All inquiries')
-  ]);
+  var html = insHead(1, 'Conversion of decided leads', 'Booked ÷ (booked + lost), by the month the inquiry came in.') +
+    '<div class="ifunnels">' +
+      insFunnel('This month · '+monthName(m), convStats(tm), tm, 'Inquiries received in '+monthName(m)) +
+      insFunnel('Last month · '+monthName(pm), convStats(lm), lm, 'Inquiries received in '+monthName(pm)) +
+      insFunnel('All inquiries to date', convStats(inq), inq, 'All inquiries') +
+    '</div>';
   // 2 channels
   var chans = {}; inq.forEach(function(i){ var c = i.channel||'(none)'; (chans[c]=chans[c]||[]).push(i); });
-  html += insHead(2, 'Leads by channel', 'Value per decided lead = value of bookings ÷ (booked + lost).') + insGrid(Object.keys(chans).sort(function(x,y){ return chans[y].length-chans[x].length; }).map(function(c){
-    var L = chans[c], st = convStats(L), bks = L.map(bookingForInq).filter(Boolean), v = sumBy(bks,bookingNet);
-    return insCard(2, c, pctTxt(st.rate)+' <small>conv.</small>', L.length+' leads · '+(bks.length?'avg '+fmtMoney(v/bks.length):'no bookings')+(st.dec?' · '+fmtMoney(v/st.dec)+' per decided lead':''),
-      drill('inquiries','Inquiries from '+c, L), {extra: insBar([{v:st.conv,color:C_BOOK,label:'Booked'},{v:st.lost,color:C_LOST,label:'Lost'},{v:st.open,color:C_OPEN,label:'Open'}])});
-  }));
+  var chanKeys = Object.keys(chans).sort(function(x,y){ return chans[y].length-chans[x].length; });
+  html += insHead(2, 'Leads by channel', 'Value per decided lead = value of bookings ÷ (booked + lost).') +
+    insTable([{h:'Channel', w:'36%'}].concat(CONV_COLS.slice(1)), chanKeys.map(function(c){
+      var L = chans[c], st = convStats(L), v = sumBy(L.map(bookingForInq).filter(Boolean), bookingNet);
+      return convRow(c, st.dec ? fmtMoney(v/st.dec)+' per decided lead' : 'none decided yet', L, 'Inquiries from '+c);
+    }), segLegend());
   // 3 lost reasons
   var lost = inq.filter(function(i){ return i.status==='lost'; }), byR = {};
   lost.forEach(function(i){ var r = i.lostReason ? (LOST_REASONS.indexOf(i.lostReason)>-1 ? i.lostReason : 'Other') : 'No reason recorded'; (byR[r]=byR[r]||[]).push(i); });
-  html += insHead(3, 'Why leads were lost', lost.length+' lost lead'+(lost.length===1?'':'s')+'.') + insGrid(Object.keys(byR).sort(function(x,y){ return byR[y].length-byR[x].length; }).map(function(r){
-    return insCard(3, r, byR[r].length, pctTxt(100*byR[r].length/lost.length)+' of lost leads', drill('inquiries','Lost — '+r, byR[r]),
-      {tone: r==='No reason recorded' ? 'warn' : '', extra: insMeter(byR[r].length, lost.length, r==='No reason recorded' ? 'var(--warn)' : 'var(--primary)')});
+  html += insHead(3, 'Why leads were lost', lost.length+' lost lead'+(lost.length===1?'':'s')+'.') + insRank(Object.keys(byR).map(function(r){
+    var none = r==='No reason recorded';
+    return {label:r, sub: pctTxt(100*byR[r].length/lost.length)+' of lost leads', v:byR[r].length, txt:byR[r].length,
+      color: none ? 'var(--warn)' : 'var(--primary)', warn: none, dk: drill('inquiries','Lost — '+r, byR[r])};
   }));
-  // 4 lead time
+  // 4 lead time: headline cards + a plain table by channel
   var withLt = inq.filter(function(i){ return leadDays(i)!=null && leadDays(i)>=0; });
   var med = medianOf(withLt.map(leadDays)), wk = withLt.filter(function(i){ return leadDays(i)<=7; });
-  var cards = [
+  html += insHead(4, 'Lead time (inquiry → event)') + insGrid([
     insCard(4, 'Median lead time', med==null?'—':Math.round(med)+' days', 'from inquiry to event · '+withLt.length+' inquiries', drill('inquiries','Inquiries by lead time', withLt)),
     insCard(4, 'Event within a week', pctTxt(withLt.length?100*wk.length/withLt.length:null), wk.length+' leads needed a reply within days', drill('inquiries','Events within 7 days of the inquiry', wk), {extra: insMeter(wk.length, withLt.length)})
-  ].concat(Object.keys(chans).map(function(c){
+  ]) + insTable([{h:'Channel', w:'50%'}, {h:'Leads', num:true}, {h:'Median', num:true}], chanKeys.map(function(c){
     var L = chans[c].filter(function(i){ return leadDays(i)!=null && leadDays(i)>=0; }), md = medianOf(L.map(leadDays));
-    return insCard(4, c, md==null?'—':Math.round(md)+' days', 'median · '+L.length+' leads', drill('inquiries','Lead time — '+c, L));
+    return {dk: drill('inquiries','Lead time — '+c, L), cells: [esc(c), L.length, md==null?'—':Math.round(md)+' days']};
   }));
-  html += insHead(4, 'Lead time (inquiry → event)') + insGrid(cards);
   // 5 inquiry type
-  html += insHead(5, 'New vs repeat vs referral') + insGrid(INQUIRY_TYPES.map(function(tp){
-    var L = inq.filter(function(i){ return (i.inquiryType||'New Client')===tp; }), st = convStats(L), bks = L.map(bookingForInq).filter(Boolean);
-    return insCard(5, tp, L.length+' <small>leads</small>', pctTxt(inq.length?100*L.length/inq.length:null)+' of leads · conv. '+pctTxt(st.rate)+(bks.length?' · avg '+fmtMoney(sumBy(bks,bookingNet)/bks.length):''),
-      drill('inquiries', tp+' inquiries', L), {extra: insMeter(L.length, inq.length)});
-  }));
+  html += insHead(5, 'New vs repeat vs referral') + insTable([{h:'Type', w:'36%'}].concat(CONV_COLS.slice(1)), INQUIRY_TYPES.map(function(tp){
+    var L = inq.filter(function(i){ return (i.inquiryType||'New Client')===tp; }), bks = L.map(bookingForInq).filter(Boolean);
+    return convRow(tp, pctTxt(inq.length?100*L.length/inq.length:null)+' of leads'+(bks.length?' · avg '+fmtMoney(sumBy(bks,bookingNet)/bks.length):''), L, tp+' inquiries');
+  }), segLegend());
   // 6 referrers
   var refs = {}; inq.forEach(function(i){ var k = i.referredByClientId || (i.referredByName ? 'name:'+i.referredByName : ''); if(k) (refs[k]=refs[k]||[]).push(i); });
-  html += insHead(6, 'Top referrers', 'Recorded when the inquiry type is Referral.') + insGrid(Object.keys(refs).sort(function(x,y){ return refs[y].length-refs[x].length; }).slice(0,8).map(function(k){
+  html += insHead(6, 'Top referrers', 'Recorded when the inquiry type is Referral.') + insRank(Object.keys(refs).sort(function(x,y){ return refs[y].length-refs[x].length; }).slice(0,8).map(function(k){
     var c = k.indexOf('name:')===0 ? null : clientById(k), lab = c ? (k+' · '+(c.name||'')) : k.replace(/^name:/,'')+' (not a client)';
-    return insCard(6, lab, refs[k].length+' <small>referral'+(refs[k].length===1?'':'s')+'</small>', refs[k].filter(function(i){ return i.status==='converted'; }).length+' booked', drill('inquiries','Referred by '+lab, refs[k]));
+    return {label:lab, sub: refs[k].filter(function(i){ return i.status==='converted'; }).length+' booked', v:refs[k].length, txt:refs[k].length, dk: drill('inquiries','Referred by '+lab, refs[k])};
   }));
   return html;
 }
@@ -4029,12 +4099,12 @@ function insLead(){
 // ---- 7–9 Seasonality vs capacity
 function insSeason(){
   var s = insSettings(), f = s.forecast, live = liveBookings(), m0 = todayStr().slice(0,7);
-  function fcOf(ym){ return f.level/12*(Number(f.si[Number(ym.slice(5,7))-1])||1); }
+  function siOf(ym){ return Number(f.si[Number(ym.slice(5,7))-1])||1; }
+  function fcOf(ym){ return f.level/12*siOf(ym); }
   var html = insHead(7, 'Bookings vs forecast', 'Forecast = '+f.level+' bookings a year × the month\'s seasonal index ÷ 12 (pattern from the 2017–2025 calendar).') +
-    insGrid([0,1,2,3,4,5].map(function(k){
-      var ym = addMonths(m0,k), L = live.filter(function(b){ return monthKey(b.eventDate)===ym; }), fc = fcOf(ym), gap = L.length-fc;
-      return insCard(7, monthName(ym), L.length+' <small>of '+fc.toFixed(1)+'</small>', (gap>=0?'on or above forecast':'gap '+gap.toFixed(1)+' bookings')+(Number(f.si[Number(ym.slice(5,7))-1])>=1.15?' · peak month':Number(f.si[Number(ym.slice(5,7))-1])<0.8?' · lean month':''),
-        drill('bookings','Bookings in '+monthName(ym), L), {extra: insMeter(L.length, fc, gap>=0?'var(--good)':'var(--primary)')});
+    insMonths([0,1,2,3,4,5].map(function(k){
+      var ym = addMonths(m0,k), L = live.filter(function(b){ return monthKey(b.eventDate)===ym; });
+      return {label: ymLabel(ym), v: L.length, fc: fcOf(ym), tag: siOf(ym)>=1.15 ? 'peak' : siOf(ym)<0.8 ? 'lean' : '', dk: drill('bookings','Bookings in '+monthName(ym), L)};
     })) +
     '<div class="card" style="margin-bottom:14px;"><div class="kv"><span class="k">Planning level (bookings a year)</span><span class="v"><input type="number" id="insLevel" value="'+f.level+'" style="width:90px;"></span></div>' +
       '<div class="kv"><span class="k">Equipment sets (events on one day)</span><span class="v"><input type="number" id="insSets" value="'+(Number(s.kitSets)||3)+'" style="width:90px;"></span></div>' +
@@ -4054,10 +4124,10 @@ function insSeason(){
   // 9 lean months
   var lean = [];
   for(var k=0;k<12;k++){ var ym = addMonths(m0,k), mi = Number(ym.slice(5,7)); if(mi===7||mi===10||mi===12) lean.push(ym); }
-  html += insHead(9, 'Lean months ahead (July, October, December)', 'Weddings are quiet then; corporate events and birthdays are not, so market those.') + insGrid(lean.map(function(ym){
-    var L = live.filter(function(b){ return monthKey(b.eventDate)===ym; }), fc = fcOf(ym);
+  html += insHead(9, 'Lean months ahead (July, October, December)', 'Weddings are quiet then; corporate events and birthdays are not, so market those.') + insMonths(lean.map(function(ym){
+    var L = live.filter(function(b){ return monthKey(b.eventDate)===ym; });
     var corp = L.filter(function(b){ return /corporate/i.test(b.eventType); }).length, bday = L.filter(function(b){ return /birthday/i.test(b.eventType); }).length;
-    return insCard(9, monthName(ym), L.length+' <small>of '+fc.toFixed(1)+'</small>', corp+' corporate · '+bday+' birthday', drill('bookings','Bookings in '+monthName(ym), L), {extra: insMeter(L.length, fc)});
+    return {label: ymLabel(ym), v: L.length, fc: fcOf(ym), tag: corp+' corp · '+bday+' bday', dk: drill('bookings','Bookings in '+monthName(ym), L)};
   }));
   return html;
 }
@@ -4075,20 +4145,28 @@ function insProfit(){
   function cmPct(L){ var v = sumBy(L,function(e){return e.value;}); return v ? 100*sumBy(L,function(e){return e.cm;})/v : null; }
   var losses = ev.filter(function(e){ return e.cm<0; });
   var html = insHead(10, 'Price') + insGrid([
-    insCard(10, 'Average booking value', fmtMoney(live.length?sumBy(live,bookingNet)/live.length:0), live.length+' bookings, net of discounts', drill('bookings','All bookings', live)),
-    insCard(10, 'Weddings below '+fmtMoney(floor), below.length+' <small>of '+weds.length+'</small>', pctTxt(weds.length?100*below.length/weds.length:null)+' of weddings are under the price floor', drill('bookings','Weddings below '+fmtMoney(floor), below), {tone: below.length?'warn':'good', extra: insMeter(below.length, weds.length, 'var(--warn)')})
-  ]) + insHead(11, 'Add-ons') + insGrid([
-    insCard(11, 'Events with priced add-ons', pctTxt(ev.length?100*wa.length/ev.length:null), wa.length+' of '+ev.length+' costed events', drill('events','Events with priced add-ons', wa), {extra: insMeter(wa.length, ev.length, 'var(--good)')}),
-    insCard(11, 'Margin with add-ons', pctTxt(cmPct(wa)), wa.length+' events', drill('events','Events with priced add-ons', wa), {tone:'good'}),
-    insCard(11, 'Margin without add-ons', pctTxt(cmPct(wo)), wo.length+' events', drill('events','Events without add-ons', wo), {tone: cmPct(wo)!=null && cmPct(wo)<15 ? 'warn' : ''})
-  ]) + insHead(12, 'Margin per event', 'Margin = value − recorded expenses − equipment and transport charge.') + insGrid([
+    insCard(10, 'Average booking value', fmtMoney(live.length?sumBy(live,bookingNet)/live.length:0), live.length+' bookings, net of discounts', drill('bookings','All bookings', live))
+  ]) + insGauges([
+    {label:'Weddings below '+fmtMoney(floor), v: below.length, max: weds.length||1, txt: below.length+' of '+weds.length, color: below.length?'var(--warn)':'var(--good)',
+     sub: pctTxt(weds.length?100*below.length/weds.length:null)+' of weddings are under the price floor', dk: drill('bookings','Weddings below '+fmtMoney(floor), below)}
+  ], 'Tap for the weddings ›');
+  // 11 add-ons: uptake gauge + margin with vs without (sorted)
+  var mWa = cmPct(wa), mWo = cmPct(wo);
+  html += insHead(11, 'Add-ons') + insGauges([
+    {label:'Events with priced add-ons', v: wa.length, max: ev.length||1, txt: pctTxt(ev.length?100*wa.length/ev.length:null), color:'var(--good)', sub: wa.length+' of '+ev.length+' costed events', dk: drill('events','Events with priced add-ons', wa)}
+  ], 'Tap for the events ›') + insRank([
+    {label:'With add-ons', sub: wa.length+' events', v: mWa||0, txt: pctTxt(mWa)+' margin', color:'var(--good)', dk: drill('events','Events with priced add-ons', wa)},
+    {label:'Without add-ons', sub: wo.length+' events', v: mWo||0, txt: pctTxt(mWo)+' margin', color: mWo!=null && mWo<15 ? 'var(--warn)' : 'var(--primary)', warn: mWo!=null && mWo<15, dk: drill('events','Events without add-ons', wo)}
+  ]);
+  html += insHead(12, 'Margin per event', 'Margin = value − recorded expenses − equipment and transport charge.') + insGrid([
     insCard(12, 'Margin, all costed events', pctTxt(cmPct(ev)), fmtMoney(sumBy(ev,function(e){return e.cm;}))+' over '+ev.length+' events', drill('events','Margin per event', ev, 'Lowest margin first.')),
     insCard(12, 'Events making a loss', losses.length, losses.length ? 'lowest '+fmtMoney(Math.min.apply(null, losses.map(function(e){return e.cm;}))) : 'none', drill('events','Events making a loss', losses), {tone: losses.length?'warn':'good'})
   ]);
-  // 13 by event type
+  // 13 by event type, highest margin first
   var types = {}; ev.forEach(function(e){ (types[e.b.eventType||'Other']=types[e.b.eventType||'Other']||[]).push(e); });
-  html += insHead(13, 'Profit by event type', 'Events with at least one recorded expense.') + insGrid(Object.keys(types).sort(function(x,y){ return types[y].length-types[x].length; }).map(function(k){
-    var L = types[k]; return insCard(13, k, pctTxt(cmPct(L))+' <small>margin</small>', L.length+' events · avg '+fmtMoney(sumBy(L,function(e){return e.value;})/L.length)+' · avg margin '+fmtMoney(sumBy(L,function(e){return e.cm;})/L.length), drill('events', k+' events', L));
+  html += insHead(13, 'Profit by event type', 'Margin % on events with at least one recorded expense, highest first.') + insRank(Object.keys(types).map(function(k){
+    var L = types[k], p = cmPct(L);
+    return {label:k, sub: L.length+' events · avg '+fmtMoney(sumBy(L,function(e){return e.value;})/L.length), v: p||0, txt: pctTxt(p), dk: drill('events', k+' events', L)};
   }));
   // 14 capital coverage at the planning level
   var N = Number(s.forecast.level)||91, ownShare = ev.length ? ev.filter(function(e){ return !e.rented; }).length/ev.length : 1;
@@ -4099,10 +4177,12 @@ function insProfit(){
     return {avg:avg, need:need, ratio: need ? avg/need : 0};
   }
   var ce = cov('equipment'), ct = cov('transport'), evAll = live.map(eventEconomics);
-  html += insHead(14, 'Vehicle and kit coverage', 'Average charge per booking against what replacement needs at '+N+' bookings a year (1.00× = fully paid for).') + insGrid([
-    insCard(14, 'Vehicle', ct.ratio.toFixed(2)+'×', fmtMoney(ct.avg)+' charged vs '+fmtMoney(ct.need)+' needed per booking', drill('events','Transport charge per booking', evAll), {tone: ct.ratio<1?'warn':'good', extra: insMeter(ct.ratio, 1, ct.ratio<1?'var(--warn)':'var(--good)')}),
-    insCard(14, 'Equipment', ce.ratio.toFixed(2)+'×', fmtMoney(ce.avg)+' charged vs '+fmtMoney(ce.need)+' needed per booking', drill('events','Equipment charge per booking', evAll), {tone: ce.ratio<1?'warn':'good', extra: insMeter(ce.ratio, 1, ce.ratio<1?'var(--warn)':'var(--good)')})
-  ]);
+  function covRow(label, c, title){
+    return {label:label, v:c.ratio, max:2, target:1, txt:c.ratio.toFixed(2)+'×', color: c.ratio<1?'var(--warn)':'var(--good)',
+      sub: fmtMoney(c.avg)+' charged vs '+fmtMoney(c.need)+' needed per booking', dk: drill('events', title, evAll)};
+  }
+  html += insHead(14, 'Vehicle and kit coverage', 'Average charge per booking against what replacement needs at '+N+' bookings a year. The line marks 1.00× = fully paid for; the scale runs to 2×.') +
+    insGauges([covRow('Vehicle', ct, 'Transport charge per booking'), covRow('Equipment', ce, 'Equipment charge per booking')], 'Tap for the charge on each booking ›');
   // 15 rented kit
   var rented = ev.filter(function(e){ return e.rented; });
   html += insHead(15, 'Rented kit') + insGrid([
@@ -4121,20 +4201,22 @@ function insCash(){
     insCard(16, 'Booked without an advance', noAdv.length+' <small>of '+live.length+'</small>', 'take an advance on every booking', drill('bookings','Bookings without an advance', noAdv), {tone: noAdv.length?'warn':'good'})
   ]);
   var over = live.filter(function(b){ return b.eventDate && b.eventDate < t && balanceDue(b)>0; });
-  var buckets = [['0–30 days after the event',0,30],['31–60 days',31,60],['Over 60 days',61,100000]];
-  html += insHead(17, 'Overdue balances', over.length+' booking(s) · '+fmtMoney(sumBy(over,balanceDue))+' still to collect after the event date.') + insGrid(buckets.map(function(bk){
-    var L = over.filter(function(b){ var d = daysBetween(b.eventDate, t); return d>=bk[1] && d<=bk[2]; });
-    return insCard(17, bk[0], fmtMoney(sumBy(L,balanceDue)), L.length+' booking'+(L.length===1?'':'s'), drill('bookings','Overdue — '+bk[0], L), {tone: L.length ? (bk[1]>30?'warn':'') : 'good'});
-  }));
+  var buckets = [['0–30 days',0,30],['31–60 days',31,60],['Over 60 days',61,100000]];
+  html += insHead(17, 'Overdue balances', over.length+' booking(s) · '+fmtMoney(sumBy(over,balanceDue))+' still to collect after the event date.') +
+    insTable([{h:'Since the event', w:'44%'}, {h:'Bookings', num:true}, {h:'To collect', num:true}], buckets.map(function(bk){
+      var L = over.filter(function(b){ var d = daysBetween(b.eventDate, t); return d>=bk[1] && d<=bk[2]; }), amt = sumBy(L,balanceDue);
+      return {dk: drill('bookings','Overdue — '+bk[0]+' after the event', L), cells: [esc(bk[0]), L.length, '<span style="'+(amt>0 && bk[1]>30 ? 'color:var(--warn);font-weight:700' : '')+'">'+fmtMoney(amt)+'</span>']};
+    }));
   var dir = clientDirectory(), back = dir.filter(function(c){ return c.bookings>1; });
   var val = {}; live.forEach(function(b){ if(b.clientId) val[b.clientId] = (val[b.clientId]||0) + bookingNet(b); });
   html += insHead(18, 'Client base') + insGrid([
     insCard(18, 'Clients', dir.length, 'distinct client IDs', drill('inquiries','All inquiries', DB.inquiries)),
     insCard(18, 'Returning clients', back.length, 'clients with 2 or more bookings', drill('bookings','Bookings of returning clients', live.filter(function(b){ return back.some(function(c){ return c.id===b.clientId; }); })))
-  ].concat(Object.keys(val).sort(function(x,y){ return val[y]-val[x]; }).slice(0,6).map(function(id, k){
-    var c = clientById(id), L = live.filter(function(b){ return b.clientId===id; });
-    return insCard(18, 'Top client '+(k+1)+' · '+id, fmtMoney(val[id]), (c?c.name:'')+' · '+L.length+' booking'+(L.length===1?'':'s'), drill('bookings', id+' · '+(c?c.name:''), L));
-  })));
+  ]) + '<div class="hint" style="margin:-6px 0 6px;">Top clients by booking value</div>' +
+    insRank(Object.keys(val).sort(function(x,y){ return val[y]-val[x]; }).slice(0,6).map(function(id){
+      var c = clientById(id), L = live.filter(function(b){ return b.clientId===id; });
+      return {label: id+' · '+(c?c.name:''), sub: L.length+' booking'+(L.length===1?'':'s'), v: val[id], txt: fmtMoney(val[id]), dk: drill('bookings', id+' · '+(c?c.name:''), L)};
+    }));
   return html;
 }
 
@@ -4152,8 +4234,8 @@ function insQuality(){
     ['Past events still marked confirmed', 'bookings', live.filter(function(b){ return b.status==='confirmed' && b.eventDate && b.eventDate < t; })]
   ];
   var bad = checks.filter(function(c){ return c[2].length; }).length;
-  return insHead(19, 'Records to fix', bad ? bad+' check'+(bad===1?'':'s')+' need attention; fixing them keeps every metric accurate.' : 'All checks pass.') +
-    insGrid(checks.map(function(c){ var n = c[2].length; return insCard(19, c[0], n ? n : '✓', n ? (n===1?'record':'records')+' to open and fix' : 'nothing to fix', drill(c[1], c[0], c[2]), {tone: n?'warn':'good'}); }));
+  return insHead(19, 'Records to fix', bad ? (bad===1 ? '1 check needs' : bad+' checks need')+' attention; fixing them keeps every metric accurate.' : 'All checks pass.') +
+    insChecklist(checks.map(function(c){ return {label:c[0], n:c[2].length, dk: drill(c[1], c[0], c[2])}; }));
 }
 renderers.insights = renderInsights;
 
