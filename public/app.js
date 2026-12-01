@@ -1845,7 +1845,7 @@ function openInquiryForm(prefill, editId){
     '<div class="field"><label>Inquiry type</label>' + chips('fInquiryType', INQUIRY_TYPES, f.inquiryType) +
       '<div class="hint" id="fCliNote"></div></div>' +
     clientPickerHtml('fCli', 'Client ID', 'Create a new ID, or pick the client from the closest matches to the name and phone above.') +
-    clientPickerHtml('fRef', 'Referred by', 'Search for the client who referred them. If the referrer isn\'t a client, type their name and pick the last option.') +
+    clientPickerHtml('fRef', 'Referred by', 'Search for the client who referred them. If the referrer isn\'t a client, type their name and pick “Not an existing client”.') +
     '<div class="field"><label>Event date <span style="opacity:.6">(optional)</span></label><input type="date" id="fEventDate" value="'+esc(f.eventDate)+'"></div>' +
     '<div class="field"><label>Event start time <span style="opacity:.6">(optional)</span></label><input type="time" id="fEventTime" value="'+esc(f.eventTime)+'"></div>' +
     '<div id="conflictBox"></div>' +
@@ -1869,21 +1869,22 @@ function openInquiryForm(prefill, editId){
   var nameEl = document.getElementById('fName'), phoneEl = document.getElementById('fPhone');
   var ownIds = [f.clientId].filter(Boolean);
   var cliPick = wireClientPicker('fCli', {
-    selected: f.inquiryType==='Repeat Client' ? f.clientId : '',
+    selected: (editing || f.inquiryType==='Repeat Client') ? f.clientId : '',
     getName: function(){ return nameEl.value; }, getPhone: function(){ return phoneEl.value; },
     newLabel: 'Create a new client ID', newSub: 'Not in the list — give this client the next ID', newFirst: true
   });
   var refPick = wireClientPicker('fRef', {
     selected: f.referredByClientId || (f.referredByName ? '__new' : ''),
     exclude: ownIds,
-    newLabel: 'Not an existing client', newSub: 'Keep only the name typed in the search box'
+    newLabel: 'Not an existing client', newSub: 'Keep only the name typed in the search box', newFirst: true
   });
   if(f.referredByName && !f.referredByClientId) document.getElementById('fRefFilter').value = f.referredByName;
   function syncClientBoxes(){
     var t = getChipValue('fInquiryType', false);
-    document.getElementById('fCliWrap').style.display = t==='Repeat Client' ? '' : 'none';
+    var showCli = t==='Repeat Client' || !!editing; // when editing, the client ID can be changed for any inquiry type
+    document.getElementById('fCliWrap').style.display = showCli ? '' : 'none';
     document.getElementById('fRefWrap').style.display = t==='Referral' ? '' : 'none';
-    if(t==='Repeat Client'){
+    if(showCli){
       if(!cliPick.sel && !editing) cliPick.sel = strongClientMatch(nameEl.value, phoneEl.value);
       cliPick.draw();
     }
@@ -1893,8 +1894,7 @@ function openInquiryForm(prefill, editId){
       var m = strongClientMatch(nameEl.value, phoneEl.value), mc = m && ownIds.indexOf(m)===-1 ? clientById(m) : null;
       if(mc && normPhone(phoneEl.value) && mc.phones[normPhone(phoneEl.value)])
         txt = 'This phone number belongs to '+mc.id+' ('+mc.name+'). If it\'s the same person, choose Repeat Client.';
-      else if(f.clientId && editing) txt = 'Client ID: '+f.clientId;
-      else txt = 'A new client ID will be given when you save.';
+      else if(!editing) txt = 'A new client ID will be given when you save.';
     }
     note.textContent = txt; note.style.display = txt ? '' : 'none';
   }
@@ -1950,19 +1950,15 @@ function openInquiryForm(prefill, editId){
     if(!eventType){ toast('Pick an event type'); return; }
     if(!channel){ toast('Pick an enquiry channel'); return; }
     if(!inquiryType){ toast('Pick an inquiry type'); return; }
-    if(inquiryType==='Repeat Client' && !cliPick.sel){ toast('Pick the client ID, or create a new one'); return; }
+    if((inquiryType==='Repeat Client' || editing) && !cliPick.sel){ toast('Pick the client ID, or create a new one'); return; }
     var refName = document.getElementById('fRefFilter').value.trim();
     if(inquiryType==='Referral' && !refPick.sel){ toast('Pick who referred them'); return; }
     if(inquiryType==='Referral' && refPick.sel==='__new' && !refName){ toast('Type the referrer\'s name in the search box'); return; }
     // Which client this inquiry belongs to.
     function resolveClientId(){
-      if(inquiryType==='Repeat Client' && cliPick.sel && cliPick.sel!=='__new') return cliPick.sel;
-      if(editing && editing.clientId && !(inquiryType==='Repeat Client' && cliPick.sel==='__new')){
-        // Keep the current ID unless it was borrowed from another client (switching away from Repeat Client).
-        var shared = DB.inquiries.some(function(x){ return x!==editing && x.clientId===editing.clientId; }) ||
-          DB.bookings.some(function(b){ return b!==ownBooking && b.clientId===editing.clientId; });
-        if(!(shared && editing.inquiryType==='Repeat Client' && inquiryType!=='Repeat Client')) return editing.clientId;
-      }
+      // Editing: whatever is picked in the list (the current ID is pre-selected). New inquiry: the picked
+      // client for a repeat client, otherwise the next ID.
+      if((editing || inquiryType==='Repeat Client') && cliPick.sel && cliPick.sel!=='__new') return cliPick.sel;
       return nextClientId();
     }
     function referral(){
@@ -2578,6 +2574,7 @@ function openBookingEditForm(id){
     clientNameFieldHtml('be', b.name) +
     '<div class="field"><label>Phone</label><input type="tel" id="bePhone" value="'+esc(b.phone||'')+'"></div>' +
     '<div class="field"><label>Alternate contact <span style="opacity:.6">(optional)</span></label><input type="tel" id="beAltPhone" value="'+esc(b.altPhone||'')+'"></div>' +
+    clientPickerHtml('beCli', 'Client ID', 'The client this booking belongs to. Create a new ID, or pick from the closest matches to the name and phone above. The inquiry is updated too.') +
     '<div class="field"><label>Event type</label>' + chips('beEventType', EVENT_TYPES, etSel) + otherBox('beEventTypeOther', 'Type the event type', etSel==='Other') + '</div>' +
     '<div class="field"><label>Party hall / venue name <span style="opacity:.6">(optional)</span></label><input type="text" id="beHall" value="'+esc(b.partyHall||'')+'"></div>' +
     locationPickerHtml('be', b.location, b.area) +
@@ -2601,6 +2598,15 @@ function openBookingEditForm(id){
   wireChips('beStatus', false, function(){});
   wireLocationPicker('be');
   wireContactPicker('be');
+  var beNameEl = document.getElementById('beName'), bePhoneEl = document.getElementById('bePhone');
+  var beCli = wireClientPicker('beCli', {
+    selected: b.clientId || '', newFirst: true,
+    getName: function(){ return beNameEl.value; }, getPhone: function(){ return bePhoneEl.value; },
+    newLabel: 'Create a new client ID', newSub: 'Not in the list — give this client the next ID'
+  });
+  document.getElementById('beCliWrap').style.display = '';
+  beCli.draw();
+  beNameEl.addEventListener('input', beCli.draw); bePhoneEl.addEventListener('input', beCli.draw);
   function chk(){
     var d = document.getElementById('beDate').value, c = d ? findConflictingBooking(d, b.id) : null;
     document.getElementById('beConflict').innerHTML = c ? '<div class="modal warnbox" style="margin:0 0 16px;padding:11px 13px;">Already booked on '+fmtDate(d)+': <b>'+esc(c.name)+'</b>.</div>' : '';
@@ -2617,6 +2623,8 @@ function openBookingEditForm(id){
     if(total<=0){ toast('Enter the booking amount'); return; }
     if(!eventType){ toast('Pick an event type'); return; }
     if(loc.error){ toast(loc.error); return; }
+    if(!beCli.sel){ toast('Pick the client ID, or create a new one'); return; }
+    b.clientId = beCli.sel==='__new' ? nextClientId() : beCli.sel;
     b.name = name; b.phone = document.getElementById('bePhone').value.trim(); b.altPhone = document.getElementById('beAltPhone').value.trim();
     b.eventType = eventType; b.partyHall = document.getElementById('beHall').value.trim();
     b.location = loc.location; b.area = loc.area;
@@ -2627,7 +2635,7 @@ function openBookingEditForm(id){
     var inq = DB.inquiries.find(function(x){return x.id===b.inquiryId;});
     if(inq){ // keep the client details the same in both places
       inq.name = b.name; inq.phone = b.phone; inq.altPhone = b.altPhone; inq.eventType = b.eventType;
-      inq.partyHall = b.partyHall; inq.location = b.location; inq.area = b.area; inq.updatedAt = nowIso();
+      inq.partyHall = b.partyHall; inq.location = b.location; inq.area = b.area; inq.clientId = b.clientId; inq.updatedAt = nowIso();
     }
     saveData(); openBookingDetail(b.id); if(renderers[currentTab]) renderers[currentTab](); toast('Saved');
   };
