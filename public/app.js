@@ -3122,6 +3122,30 @@ function bookingSpendCardHtml(b){
 
 /* ================================ SEND TO CLIENT ================================ */
 function longDate(d){ if(!d) return '—'; var dt = new Date(d+'T00:00:00'); return isNaN(dt) ? d : dt.toLocaleDateString('en-IN',{weekday:'long', day:'numeric', month:'long', year:'numeric'}); }
+// Business contact details, set once under More → Business and shown to clients
+// below "Thank you for choosing …" on the confirmation card, in the message and on the poster.
+var BIZ_CONTACTS = [
+  {key:'businessPhone', label:'Phone', type:'tel', ph:'e.g. 98400 12345'},
+  {key:'businessWhatsapp', label:'WhatsApp', type:'tel', ph:'Leave blank if same as phone'},
+  {key:'businessEmail', label:'Email', type:'email', ph:'e.g. bookings@reyevents.in'},
+  {key:'businessInstagram', label:'Instagram', type:'text', ph:'e.g. @reyevents_chennai'},
+  {key:'businessWebsite', label:'Website', type:'text', ph:'e.g. reyevents.in', mode:'url'}
+];
+function bizContacts(){
+  var st = DB.settings;
+  var L = BIZ_CONTACTS.map(function(c){
+    var v = String(st[c.key]||'').trim();
+    if(c.key==='businessInstagram' && v) v = '@'+v.replace(/^@+/,'').replace(/^https?:\/\/(www\.)?instagram\.com\//i,'').replace(/\/$/,'');
+    return {key:'ct:'+c.key, label:c.label, value:v};
+  }).filter(function(c){ return c.value; });
+  // WhatsApp left blank, or the same number as the phone → one "Phone & WhatsApp" line
+  var ph = L.find(function(c){ return c.label==='Phone'; }), wa = L.find(function(c){ return c.label==='WhatsApp'; });
+  var digits = function(x){ return String(x||'').replace(/\D/g,'').slice(-10); };
+  if(ph && (!String(st.businessWhatsapp||'').trim() || (wa && digits(wa.value)===digits(ph.value)))){
+    ph.label = 'Phone & WhatsApp'; L = L.filter(function(c){ return c!==wa; });
+  }
+  return L;
+}
 function sharedResources(b){
   var by = {};
   allocatedResources(b).filter(function(r){ return r.shareWithClient; }).forEach(function(r){
@@ -3145,7 +3169,8 @@ function clientParts(b, hid){
   var pays = clientPayments(b).filter(function(p){ return on(p.key); });
   var net = bookingNet(b), disc = discountTotal(b);
   var sums = [['sum:total','Total'+(disc?' (after '+fmtMoney(disc)+' discount)':''),fmtMoney(net)], ['sum:paid','Paid',fmtMoney(paidSoFarAll(b))], ['sum:balance','Balance',fmtMoney(balanceDue(b))]].filter(function(r){ return on(r[0]); });
-  return {rows:rows, res:res, pays:pays, showPays: on('sec:payments'), noPays: !clientPayments(b).length, sums:sums, bar: on('sum:bar'), foot: on('foot'), net:net};
+  var contacts = bizContacts().filter(function(c){ return on(c.key); });
+  return {rows:rows, res:res, pays:pays, showPays: on('sec:payments'), noPays: !clientPayments(b).length, sums:sums, bar: on('sum:bar'), foot: on('foot'), contacts:contacts, net:net};
 }
 function clientMessage(b, hid){
   var biz = DB.settings.businessName || 'ReY Events', ph = DB.settings.businessPhone || '', P = clientParts(b, hid);
@@ -3158,7 +3183,9 @@ function clientMessage(b, hid){
     else if(P.noPays) L.push('• No payment received yet');
     P.sums.forEach(function(r){ L.push(r[1]+': '+r[2]); });
   }
-  if(P.foot) L.push('', ph ? 'For any questions, call '+ph+'.' : 'Reply to this message for any questions.');
+  if(P.foot) L.push('', 'Thank you for choosing '+biz+'.');
+  if(P.contacts.length){ L.push(''); P.contacts.forEach(function(c){ L.push('*'+c.label+':* '+c.value); }); }
+  else if(P.foot) L.push('Reply to this message for any questions.');
   L.push('– '+biz);
   return L.join('\n');
 }
@@ -3179,7 +3206,9 @@ function clientCardHtml(b, hid, editing){
           (P.bar ? '<div class="cc-barrow"><div class="cc-bar"><i style="width:'+(P.net ? Math.min(100, 100*paid/P.net) : 0)+'%"></i></div>'+x('sum:bar','the progress bar')+'</div>' : '') + '</div>' : '')
       : '') +
     '</div>' +
-    (P.foot ? '<div class="cc-foot">Thank you for choosing '+esc(biz)+(ph ? ' · '+esc(ph) : '')+x('foot','the footer')+'</div>' : '') +
+    ((P.foot || P.contacts.length) ? '<div class="cc-foot">' + (P.foot ? '<div class="cc-thanks">Thank you for choosing '+esc(biz)+x('foot','the thank-you line')+'</div>' : '') +
+      (P.contacts.length ? '<div class="cc-contacts">' + P.contacts.map(function(c){ return '<div class="cc-ct"><span>'+esc(c.label)+'</span><b>'+esc(c.value)+'</b>'+x(c.key, c.label)+'</div>'; }).join('') + '</div>' : '') +
+    '</div>' : '') +
   '</div>';
 }
 function waNumber(p){ var d = String(p||'').replace(/\D/g,''); if(d.length===10) d = '91'+d; if(d.length===11 && d[0]==='0') d = '91'+d.slice(1); return d.length>=11 ? d : ''; }
@@ -3469,7 +3498,9 @@ function drawPoster(canvas, b, themeIdx, seed, photo){
   var biz = DB.settings.businessName || 'ReY Events', bph = DB.settings.businessPhone || '';
   ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 14;
   ctx.fillStyle = '#ffffff'; ctx.font = '700 34px '+SORA; ctx.fillText(biz, W/2, H-78);
-  ctx.font = '500 26px '+INTER; ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillText('Sound · Lights · DJ'+(bph ? '  ·  '+bph : ''), W/2, H-38);
+  var cts = bizContacts(), pick = function(l){ var c = cts.find(function(x){ return x.label.indexOf(l)===0; }); return c ? c.value : ''; };
+  var line = [pick('Phone') || pick('WhatsApp'), pick('Instagram')].filter(Boolean).join('  ·  ') || 'Sound · Lights · DJ';
+  ctx.font = '500 26px '+INTER; ctx.fillStyle = 'rgba(255,255,255,.88)'; ctx.fillText(line, W/2, H-38);
   ctx.shadowBlur = 0;
 }
 function openTeaserPoster(id){
@@ -3728,7 +3759,8 @@ function renderMore(){
     '<div class="card" style="margin-bottom:14px;">' +
       '<div class="field" style="margin-bottom:12px;"><label>Business name</label><input type="text" id="sBizName" value="'+esc(s.businessName)+'"></div>' +
       '<div class="field" style="margin-bottom:12px;"><label>Owner name</label><input type="text" id="sOwnerName" value="'+esc(s.ownerName)+'"></div>' +
-      '<div class="field" style="margin-bottom:0;"><label>Business phone <span style="opacity:.6">(shown to clients)</span></label><input type="tel" id="sBizPhone" value="'+esc(s.businessPhone||'')+'" placeholder="e.g. 98400 12345"></div>' +
+      '<div class="field" style="margin-bottom:6px;"><label>Contact details for clients</label><div class="hint" style="margin:0;">Shown under “Thank you for choosing …” on booking confirmations, and phone + Instagram on posters. Leave any blank to skip it.</div></div>' +
+      BIZ_CONTACTS.map(function(c, i){ return '<div class="field" style="margin-bottom:'+(i===BIZ_CONTACTS.length-1?0:10)+'px;"><label>'+c.label+'</label><input type="'+c.type+'" id="sBiz_'+c.key+'" value="'+esc(s[c.key]||'')+'" placeholder="'+esc(c.ph)+'"'+(c.mode?' inputmode="'+c.mode+'" autocapitalize="off"':'')+'></div>'; }).join('') +
       '<button class="btn ghost sm" style="margin-top:12px;width:100%" onclick="saveBizSettings()">Save</button>' +
     '</div>' +
     '<div class="section-title">Capital investment (for payback tracking)</div>' +
@@ -3832,7 +3864,7 @@ renderers.more = renderMore;
 function saveBizSettings(){
   DB.settings.businessName = document.getElementById('sBizName').value.trim() || 'ReY Events';
   DB.settings.ownerName = document.getElementById('sOwnerName').value.trim();
-  DB.settings.businessPhone = document.getElementById('sBizPhone').value.trim();
+  BIZ_CONTACTS.forEach(function(c){ DB.settings[c.key] = document.getElementById('sBiz_'+c.key).value.trim(); });
   saveData(); renderHeaderTitle(); toast('Saved');
 }
 function saveCapitalSettings(){
@@ -4104,7 +4136,7 @@ function exportExcelBackup(){
     ['transportAlreadyRecovered', Number(s.transportAlreadyRecovered)||0],
     ['expenseTypes', JSON.stringify(s.expenseTypes||[])],
     ['calendar', JSON.stringify(s.calendar||{})],
-    ['businessPhone', s.businessPhone||''],
+    ['businessPhone', s.businessPhone||''], ['businessWhatsapp', s.businessWhatsapp||''], ['businessEmail', s.businessEmail||''], ['businessInstagram', s.businessInstagram||''], ['businessWebsite', s.businessWebsite||''],
     ['resourceGroups', JSON.stringify(resGroups())]
   ];
   var allocRows = [['eventType','equip','transport']].concat(
@@ -4306,7 +4338,7 @@ function restoreFromExcelFile(file){
           notifPermAsked: false,
           expenseTypes: jsonSetting('expenseTypes', DEFAULT_EXPENSE_TYPES.slice()),
           calendar: jsonSetting('calendar', DB.settings.calendar),
-          businessPhone: settingsMap.businessPhone || '',
+          businessPhone: settingsMap.businessPhone || '', businessWhatsapp: settingsMap.businessWhatsapp || '', businessEmail: settingsMap.businessEmail || '', businessInstagram: settingsMap.businessInstagram || '', businessWebsite: settingsMap.businessWebsite || '',
           resourceGroups: jsonSetting('resourceGroups', RESOURCE_TYPES.map(function(t){ return {key:t.key, label:t.label, alloc:t.alloc}; }))
         }
       };
