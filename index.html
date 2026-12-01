@@ -428,8 +428,11 @@
   .topbar{padding-top:calc(12px + env(safe-area-inset-top,0px)); top:0;}
 
   .tools{position:fixed; top:0; right:0; bottom:0; width:340px; max-width:92vw; z-index:40; background:var(--surface); border-left:1px solid var(--line); box-shadow:-10px 0 30px rgba(0,0,0,.16);
-    transform:translateX(105%); transition:transform .2s; overflow-y:auto; padding:calc(14px + env(safe-area-inset-top,0px)) 16px calc(18px + env(safe-area-inset-bottom,0px));}
-  .tools-open .tools{transform:none;}
+    /* Closed = clipped away in place, not pushed off the right edge: an off-screen panel makes phone browsers widen
+       the page (the login screen then showed shifted to the right). */
+    clip-path:inset(0 0 0 100%); visibility:hidden; transition:clip-path .2s, visibility 0s linear .2s;
+    overflow-y:auto; padding:calc(14px + env(safe-area-inset-top,0px)) 16px calc(18px + env(safe-area-inset-bottom,0px));}
+  .tools-open .tools{clip-path:inset(0 0 0 -40px); visibility:visible; transition:clip-path .2s, visibility 0s;}
   .tools-head{display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;}
   .tools-head b{font-family:'Sora',sans-serif; font-size:16px;}
   .tool{display:flex; align-items:center; gap:11px; width:100%; text-align:left; background:var(--surface2); border:0; border-radius:12px; padding:11px 12px; margin-bottom:8px; color:var(--ink); font-size:14px; font-weight:600;}
