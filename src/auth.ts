@@ -21,7 +21,28 @@ async function start() {
   }
 }
 
-const ready = start();
+/**
+ * The library stores the sign-in as session cookies, which an installed phone app loses when it is closed.
+ * Re-save them with an expiry (the server does the same on every request; this covers the gap in between,
+ * e.g. right after the library refreshes the token in the background).
+ */
+const KEEP_SIGNED_IN_S = 90 * 86400;
+function readCookie(name: string): string | null {
+  const m = new RegExp("(?:^|; )" + name + "=([^;]*)").exec(document.cookie);
+  return m ? m[1] : null;
+}
+function persistCookies() {
+  for (const name of ["nf_jwt", "nf_refresh"]) {
+    const v = readCookie(name);
+    if (v) document.cookie = `${name}=${v}; path=/; secure; samesite=lax; max-age=${KEEP_SIGNED_IN_S}`;
+  }
+}
+
+const ready = start().then(persistCookies);
+setInterval(persistCookies, 5 * 60 * 1000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") persistCookies();
+});
 
 const ReyAuth = {
   ready: () => ready,
@@ -37,6 +58,7 @@ const ReyAuth = {
     try {
       await hydrateSession();
       await refreshSession();
+      persistCookies();
       return !!(await getUser());
     } catch {
       return false;

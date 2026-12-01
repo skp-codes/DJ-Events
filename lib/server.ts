@@ -112,6 +112,33 @@ export async function syncIdentityRole(user: Pick<User, "id" | "roles">, role: s
 
 export type Session = { user: User; profile: Profile; isAdmin: boolean };
 
+/**
+ * Keeps people signed in on phones. The Identity library writes nf_jwt / nf_refresh as session cookies (no expiry),
+ * which installed home-screen apps — iPhone especially — drop whenever the app is closed. Each signed-in request
+ * re-sends both cookies with a long expiry from the server (server-set cookies aren't cut to 7 days on iOS the way
+ * script-set ones are). Skipped when the token is close to expiry, because then the library has just refreshed it
+ * in this request and re-sending the old values would undo that.
+ */
+const KEEP_SIGNED_IN_DAYS = 90;
+function persistAuthCookies() {
+  const cookies = (globalThis as any).Netlify?.context?.cookies;
+  if (!cookies) return;
+  const jwt: string | undefined = cookies.get("nf_jwt");
+  const refresh: string | undefined = cookies.get("nf_refresh");
+  if (!jwt || !refresh) return;
+  let exp = 0;
+  try {
+    exp = JSON.parse(Buffer.from(jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8")).exp || 0;
+  } catch {
+    return;
+  }
+  if (exp - Math.floor(Date.now() / 1000) <= 120) return;
+  const expires = new Date(Date.now() + KEEP_SIGNED_IN_DAYS * 86400 * 1000);
+  for (const [name, value] of [["nf_jwt", jwt], ["nf_refresh", refresh]]) {
+    cookies.set({ name, value, path: "/", secure: true, sameSite: "Lax", httpOnly: false, expires });
+  }
+}
+
 /** Reads the signed-in user from the Identity cookie (refreshing it if near expiry). */
 export async function getSession(): Promise<Session | null> {
   try {
@@ -123,6 +150,11 @@ export async function getSession(): Promise<Session | null> {
   if (!user) return null;
   const profile = await ensureProfile(user);
   if (!profile) return null;
+  try {
+    persistAuthCookies();
+  } catch {
+    // keeping the cookies longer is a convenience; never fail the request over it
+  }
   return { user, profile, isAdmin: profile.role === "admin" };
 }
 
