@@ -183,7 +183,8 @@ var CLIENT_IDS_ADDED = false;
    Every client gets an ID (CL-0001, CL-0002 …). A new client gets the next number when the inquiry is
    saved; a repeat client is linked to an existing ID picked from a list ranked by how closely the name
    (and phone) matches. Bookings carry their inquiry's ID. Records saved before IDs existed are given
-   one on load: same phone number = same client, otherwise the same full name with no conflicting phone. */
+   one on load: same phone number = same client; a Repeat Client inquiry with no phone match is also
+   matched on the same full name (with no conflicting phone). Placeholder phones are ignored. */
 // Last 10 digits; placeholder numbers (1111111111, 0000000000, 1234567890 …) count as no phone.
 function normPhone(p){
   var d = String(p||'').replace(/\D/g,''); if(d.length<10) return '';
@@ -208,9 +209,10 @@ function assignClientIds(d){
     if(p && !byPhone[p]) byPhone[p] = r.clientId;
     if(n && !byName[n]) byName[n] = {id:r.clientId, phone:p};
   }
-  function find(r){
+  function find(r, byNameToo){
     var p = normPhone(r.phone), n = normName(r.name);
     if(p && byPhone[p]) return byPhone[p];
+    if(!byNameToo) return '';
     var hit = n ? byName[n] : null;
     if(hit && (!p || !hit.phone || hit.phone===p)) return hit.id;
     return '';
@@ -219,12 +221,12 @@ function assignClientIds(d){
   var key = function(r, dateField){ return String(r[dateField]||'') + '|' + String(r.createdAt||'') + '|' + String(r.id||''); };
   d.inquiries.filter(function(i){ return !i.clientId; })
     .sort(function(a,b){ return key(a,'inquiryDate').localeCompare(key(b,'inquiryDate')); })
-    .forEach(function(i){ i.clientId = find(i) || nextClientId(d); remember(i); added++; });
+    .forEach(function(i){ i.clientId = find(i, i.inquiryType==='Repeat Client') || nextClientId(d); remember(i); added++; });
   d.bookings.filter(function(b){ return !b.clientId; })
     .sort(function(a,b){ return key(a,'bookingDate').localeCompare(key(b,'bookingDate')); })
     .forEach(function(b){
       var inq = b.inquiryId ? d.inquiries.find(function(x){ return x.id===b.inquiryId; }) : null;
-      b.clientId = (inq && inq.clientId) || find(b) || nextClientId(d); remember(b); added++;
+      b.clientId = (inq && inq.clientId) || find(b, true) || nextClientId(d); remember(b); added++;
     });
   return added;
 }
