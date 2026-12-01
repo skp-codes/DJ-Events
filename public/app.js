@@ -20,12 +20,28 @@ var CAL_METHODS = [
   {key:'google-classic', label:'Google Calendar (classic link)'},
   {key:'ics', label:'Phone calendar app (.ics file)'}
 ];
+// Default resource groups. The owner can rename them, add new groups and move items between them
+// (DB.settings.resourceGroups). "alloc" decides which booking list a group's items go into:
+// equipment and transport feed the margin and coverage numbers; everything else is "other".
 var RESOURCE_TYPES = [
-  {key:'equipment', label:'Equipment'},
-  {key:'transport', label:'Transport'},
-  {key:'crew', label:'Crew'},
-  {key:'other', label:'Other'}
+  {key:'equipment', label:'Equipment', alloc:'equipment'},
+  {key:'transport', label:'Transport', alloc:'transport'},
+  {key:'crew', label:'Crew', alloc:'other'},
+  {key:'other', label:'Other', alloc:'other'}
 ];
+var RES_ALLOC = [
+  {key:'equipment', label:'Equipment', field:'equipmentResourceIds'},
+  {key:'transport', label:'Transport', field:'transportResourceIds'},
+  {key:'other', label:'Other / crew', field:'extraResourceIds'}
+];
+function resGroups(){
+  var st = DB.settings;
+  if(!Array.isArray(st.resourceGroups) || !st.resourceGroups.length)
+    st.resourceGroups = RESOURCE_TYPES.map(function(t){ return {key:t.key, label:t.label, alloc:t.alloc}; });
+  return st.resourceGroups;
+}
+function resGroup(key){ return resGroups().find(function(g){ return g.key===key; }) || null; }
+function resGroupLabel(key){ var g = resGroup(key); return g ? g.label : (key||'Other'); }
 var DEFAULT_ALLOC = {
   'Corporate Event': {equip:7500, transport:1500},
   'Wedding': {equip:6134, transport:1196},
@@ -49,6 +65,29 @@ function fmtMoney(n){ n = Number(n)||0; return (n<0?'-':'') + '₹' + Math.abs(n
 function initials(name){ if(!name) return '?'; var parts=name.trim().split(/\s+/); return (parts[0][0]+(parts[1]?parts[1][0]:'')).toUpperCase(); }
 function localDateTimeStr(d){ function z(n){return (n<10?'0':'')+n;} return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate())+'T'+z(d.getHours())+':'+z(d.getMinutes()); }
 function fmtTime(t){ if(!t) return ''; var p=String(t).split(':'); var d=new Date(2000,0,1,Number(p[0])||0,Number(p[1])||0); return d.toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}); }
+// Event start: Morning / Afternoon / Evening, or Other with a typed time. No end time.
+var TIME_SLOTS = ['Morning','Afternoon','Evening','Other'];
+var SLOT_TIME = {Morning:'09:00', Afternoon:'14:00', Evening:'18:00'}; // used only to place the event in a calendar
+function slotText(slot, time){
+  if(slot && slot!=='Other') return slot;
+  return time ? fmtTime(time) : '';
+}
+function slotCalTime(slot, time){ return slot && slot!=='Other' ? SLOT_TIME[slot] : (time||''); }
+function slotPickerHtml(pfx, label, slot, time, optional){
+  return '<div class="field"><label>'+label+(optional?' <span style="opacity:.6">(optional)</span>':'')+'</label>' + chips(pfx+'Slot', TIME_SLOTS, slot||'') +
+    '<div id="'+pfx+'SlotTime_wrap" style="margin-top:10px;'+(slot==='Other'?'':'display:none;')+'"><input type="time" id="'+pfx+'SlotTime" value="'+esc(slot==='Other'?(time||''):'')+'" aria-label="Start time"></div></div>';
+}
+function wireSlotPicker(pfx){
+  wireChips(pfx+'Slot', false, function(v){ document.getElementById(pfx+'SlotTime_wrap').style.display = v==='Other' ? '' : 'none'; });
+}
+function readSlotPicker(pfx){
+  var s = getChipValue(pfx+'Slot', false) || '';
+  return {slot:s, time: s==='Other' ? document.getElementById(pfx+'SlotTime').value : ''};
+}
+function dateInTz(d, tz){
+  try{ return new Intl.DateTimeFormat('en-CA',{timeZone:tz, year:'numeric', month:'2-digit', day:'2-digit'}).format(d); }
+  catch(e){ return localDateTimeStr(d).slice(0,10); }
+}
 function clamp(n,a,b){ return Math.max(a,Math.min(b,n)); }
 function daysBetween(a,b){ return Math.round((new Date(b)-new Date(a))/86400000); }
 
@@ -158,7 +197,15 @@ function migrateData(d){
   if(!Array.isArray(d.settings.expenseTypes)) d.settings.expenseTypes = DEFAULT_EXPENSE_TYPES.slice();
   if(!d.settings.calendar || typeof d.settings.calendar!=='object') d.settings.calendar = {};
   for(var c in def.calendar){ if(!(c in d.settings.calendar)) d.settings.calendar[c] = def.calendar[c]; }
-  d.resources.forEach(function(r){ delete r.flow; delete r.amount; }); // money in/out was tried and removed
+  d.resources.forEach(function(r){ delete r.flow; delete r.amount; r.shareWithClient = !!r.shareWithClient; }); // money in/out was tried and removed
+  if(!Array.isArray(d.settings.resourceGroups) || !d.settings.resourceGroups.length)
+    d.settings.resourceGroups = RESOURCE_TYPES.map(function(t){ return {key:t.key, label:t.label, alloc:t.alloc}; });
+  d.resources.forEach(function(r){
+    if(!d.settings.resourceGroups.some(function(g){ return g.key===r.type; })){
+      var fb = d.settings.resourceGroups.filter(function(g){ return g.alloc==='other'; }).pop() || d.settings.resourceGroups[0];
+      r.type = fb.key;
+    }
+  });
   d.bookings.forEach(function(b){
     b.payments = Array.isArray(b.payments) ? b.payments : [];
     b.discounts = Array.isArray(b.discounts) ? b.discounts : [];
@@ -174,7 +221,8 @@ function migrateData(d){
       b[f] = b[f].filter(function(id){ return d.resources.some(function(r){return r.id===id;}); });
     });
   });
-  d.inquiries.forEach(function(i){ syncInquiryStatus(i, d); });
+  d.inquiries.forEach(function(i){ syncInquiryStatus(i, d); if(!i.eventSlot && i.eventTime) i.eventSlot = 'Other'; });
+  d.bookings.forEach(function(b){ if(!b.startSlot && b.startTime) b.startSlot = 'Other'; });
   if(assignClientIds(d) > 0) CLIENT_IDS_ADDED = true;
   return d;
 }
@@ -1194,9 +1242,13 @@ function wireContactPicker(pfx){
         var c = list && list[0]; if(!c) return;
         var set = function(id, v){ var el = document.getElementById(id); if(el && v){ el.value = v; el.dispatchEvent(new Event('input', {bubbles:true})); } };
         set(pfx+'Name', (c.name||[])[0]);
-        var tels = (c.tel||[]).map(cleanPhone).filter(Boolean);
+        // Phones often list one number twice (+91 98… and 098…): keep each number once, compared on its last 10 digits.
+        var seen = {}, tels = (c.tel||[]).map(cleanPhone).filter(function(t){
+          var k = String(t||'').replace(/\D/g,'').slice(-10); if(!k || seen[k]) return false; seen[k] = true; return true; });
         set(pfx+'Phone', tels[0]);
         var alt = document.getElementById(pfx+'AltPhone');
+        var same = function(a, b){ var x = String(a||'').replace(/\D/g,'').slice(-10); return x && x===String(b||'').replace(/\D/g,'').slice(-10); };
+        if(alt && tels[0] && same(alt.value, tels[0])) alt.value = '';
         if(alt && tels[1] && !alt.value.trim()) set(pfx+'AltPhone', tels[1]);
         set(pfx+'Email', (c.email||[])[0]);
         toast('Filled from contacts — check and edit if needed');
@@ -1826,7 +1878,7 @@ function openInquiryForm(prefill, editId){
     inquiryDate: prefill.inquiryDate || todayStr(),
     name: prefill.name||'', phone: prefill.phone||'', altPhone: prefill.altPhone||'', email: prefill.email||'',
     location: prefill.location||'', area: prefill.area||'', partyHall: prefill.partyHall||'', eventType: prefill.eventType||'', channel: prefill.channel||'',
-    inquiryType: prefill.inquiryType||'New Client', eventDate: prefill.eventDate||'', eventTime: prefill.eventTime||'', notes: prefill.notes||'',
+    inquiryType: prefill.inquiryType||'New Client', eventDate: prefill.eventDate||'', eventSlot: prefill.eventSlot||(prefill.eventTime?'Other':''), eventTime: prefill.eventTime||'', notes: prefill.notes||'',
     clientId: prefill.clientId||'', referredByClientId: prefill.referredByClientId||'', referredByName: prefill.referredByName||''
   };
   function presetOr(list, v){ return !v || list.indexOf(v)>-1 ? v : null; }
@@ -1852,7 +1904,7 @@ function openInquiryForm(prefill, editId){
     clientPickerHtml('fRef', 'Referred by', 'Search for the client who referred them. If the referrer isn\'t a client, type their name and pick “Not an existing client”.') +
     (editing && editing.status==='lost' ? lostReasonHtml('fl', editing.lostReason) : '') +
     '<div class="field"><label>Event date <span style="opacity:.6">(optional)</span></label><input type="date" id="fEventDate" value="'+esc(f.eventDate)+'"></div>' +
-    '<div class="field"><label>Event start time <span style="opacity:.6">(optional)</span></label><input type="time" id="fEventTime" value="'+esc(f.eventTime)+'"></div>' +
+    slotPickerHtml('fEv', 'Event start time', f.eventSlot, f.eventTime, true) +
     '<div id="conflictBox"></div>' +
     (editing ? '' : '<div class="section-title" style="margin-top:6px;">Follow-up reminder <span style="opacity:.6;text-transform:none;font-weight:600;">(optional)</span></div>' +
     '<div class="field"><label>Remind me on</label><input type="datetime-local" id="fFollowupAt" value=""></div>' +
@@ -1866,6 +1918,7 @@ function openInquiryForm(prefill, editId){
   if(chOther) document.getElementById('fChannelOther').value = chOther;
   wireLocationPicker('f');
   wireContactPicker('f');
+  wireSlotPicker('fEv');
   if(editing && editing.status==='lost') wireLostReason('fl', editing.lostReason);
   wireChips('fEventType', false, function(){});
   wireOtherBox('fEventType', 'fEventTypeOther', ['Other']);
@@ -2005,7 +2058,7 @@ function openInquiryForm(prefill, editId){
         editing.eventType = eventType; editing.channel = channel; editing.inquiryType = inquiryType;
         editing.clientId = clientId; editing.referredByClientId = ref.id; editing.referredByName = ref.name;
         if(lostR) editing.lostReason = lostR.value;
-        editing.eventDate = eventDate; editing.eventTime = document.getElementById('fEventTime').value;
+        editing.eventDate = eventDate; var evSlot = readSlotPicker('fEv'); editing.eventSlot = evSlot.slot; editing.eventTime = evSlot.time;
         editing.notes = document.getElementById('fNotes').value.trim(); editing.updatedAt = nowIso();
         if(ownBooking){
           ownBooking.name = name; ownBooking.phone = phone; ownBooking.altPhone = editing.altPhone;
@@ -2027,7 +2080,7 @@ function openInquiryForm(prefill, editId){
         channel: channel,
         inquiryType: inquiryType,
         clientId: clientId, referredByClientId: ref.id, referredByName: ref.name,
-        eventDate: eventDate, eventTime: document.getElementById('fEventTime').value, notes: document.getElementById('fNotes').value.trim(),
+        eventDate: eventDate, eventSlot: readSlotPicker('fEv').slot, eventTime: readSlotPicker('fEv').time, notes: document.getElementById('fNotes').value.trim(),
         status: followupAt ? 'followup' : 'open'
       };
       DB.inquiries.push(rec);
@@ -2070,7 +2123,7 @@ function openInquiryDetail(id){
       '<div class="kv"><span class="k">Location</span><span class="v">'+esc(i.location||'—')+'</span></div>' +
       '<div class="kv"><span class="k">Area</span><span class="v">'+esc(i.area||'—')+'</span></div>' +
       '<div class="kv"><span class="k">Event type</span><span class="v">'+esc(i.eventType)+'</span></div>' +
-      '<div class="kv"><span class="k">Event date</span><span class="v">'+fmtDate(i.eventDate)+(i.eventTime?' · '+fmtTime(i.eventTime):'')+'</span></div>' +
+      '<div class="kv"><span class="k">Event date</span><span class="v">'+fmtDate(i.eventDate)+(slotText(i.eventSlot,i.eventTime)?' · '+esc(slotText(i.eventSlot,i.eventTime)):'')+'</span></div>' +
       '<div class="kv"><span class="k">Channel</span><span class="v">'+esc(i.channel||'—')+'</span></div>' +
       '<div class="kv"><span class="k">Inquiry type</span><span class="v">'+esc(i.inquiryType||'—')+'</span></div>' +
       '<div class="kv"><span class="k">Client ID</span><span class="v">'+esc(i.clientId||'—')+(i.clientId?' <span style="opacity:.65">· '+esc(clientSummary(i.clientId))+'</span>':'')+'</span></div>' +
@@ -2107,7 +2160,7 @@ function inquiryBookingCardHtml(b){
   var title = hasPayment(b) ? ('Booking · '+b.status) : 'Quote — no payment yet';
   return '<div class="section-title">'+esc(title)+'</div>' +
     '<div class="card" style="margin-bottom:14px;">' +
-      '<div class="kv"><span class="k">Event date</span><span class="v">'+fmtDate(b.eventDate)+(b.startTime?' · '+fmtTime(b.startTime)+(b.endTime?' – '+fmtTime(b.endTime):''):'')+'</span></div>' +
+      '<div class="kv"><span class="k">Event date</span><span class="v">'+fmtDate(b.eventDate)+(slotText(b.startSlot,b.startTime)?' · '+esc(slotText(b.startSlot,b.startTime)):'')+'</span></div>' +
       '<div class="kv"><span class="k">Booking amount</span><span class="v">'+fmtMoney(b.totalAmount)+'</span></div>' +
       (disc ? '<div class="kv"><span class="k">Discount</span><span class="v" style="color:var(--bad)">−'+fmtMoney(disc)+'</span></div>' : '') +
       '<div class="kv"><span class="k">Client pays</span><span class="v">'+fmtMoney(bookingNet(b))+'</span></div>' +
@@ -2276,10 +2329,7 @@ function openConvertForm(inquiryId){
   var body =
     '<div class="hint" style="margin-bottom:14px;">Converting <b>'+esc(i.name)+'</b> — details are prefilled from the inquiry; adjust anything that changed.</div>' +
     '<div class="field"><label>Event date</label><input type="date" id="cEventDate" value="'+esc(i.eventDate)+'"></div>' +
-    '<div style="display:flex;gap:8px;">' +
-      '<div class="field" style="flex:1"><label>Start time</label><input type="time" id="cStartTime" value="'+esc(i.eventTime||'')+'"></div>' +
-      '<div class="field" style="flex:1"><label>End time <span style="opacity:.6">(optional)</span></label><input type="time" id="cEndTime" value=""></div>' +
-    '</div>' +
+    slotPickerHtml('c', 'Start time', i.eventSlot || (i.eventTime?'Other':''), i.eventTime) +
     '<div id="cConflictBox"></div>' +
     '<div class="field"><label>Total amount (₹)</label><input type="number" id="cTotal" placeholder="e.g. 12000"></div>' +
     '<div class="field"><label>Advance received (₹)</label><input type="number" id="cAdvance" value="0"></div>' +
@@ -2288,6 +2338,7 @@ function openConvertForm(inquiryId){
     '<div class="hint" style="margin-bottom:14px;">It becomes a booking once an advance is entered. Leave the advance at 0 to save this as a quote — it stays in Inquiries until a payment comes in.</div>';
   var foot = '<button class="btn primary" id="cSaveBtn">Confirm booking</button>';
   openSheet('Convert to Booking', body, foot);
+  wireSlotPicker('c');
 
   function checkConv(){
     var d = document.getElementById('cEventDate').value;
@@ -2311,7 +2362,7 @@ function openConvertForm(inquiryId){
     var save = function(){
       var b = {
         id: uid('BK'), inquiryId: inquiryId, createdAt: nowIso(), bookingDate: todayStr(),
-        eventDate: eventDate, startTime: document.getElementById('cStartTime').value, endTime: document.getElementById('cEndTime').value,
+        eventDate: eventDate, startSlot: readSlotPicker('c').slot, startTime: readSlotPicker('c').time, endTime: '',
         eventType: i.eventType, name: i.name, phone: i.phone, altPhone: i.altPhone, clientId: i.clientId||'',
         location: i.location, area: i.area||'', partyHall: i.partyHall||'', channel: i.channel, totalAmount: total, advanceAmount: advance, advanceDate: advDate,
         payments: advance>0 ? [{id:uid('PAY'), amount:advance, date:advDate||todayStr(), method:getChipValue('cAdvMethod', false)||'Cash', note:'Advance payment', isAdvance:true}] : [],
@@ -2497,7 +2548,7 @@ function bookingCalEvent(b){
     'Client: '+b.name+' ('+(b.phone||'no phone')+')',
     'Event type: '+b.eventType,
     'Venue: '+(locationText(b)||'—'),
-    (b.startTime ? 'Time: '+fmtTime(b.startTime)+(b.endTime?' – '+fmtTime(b.endTime):'') : ''),
+    (slotText(b.startSlot,b.startTime) ? 'Start: '+slotText(b.startSlot,b.startTime) : ''),
     'Total amount: '+fmtMoney(bookingNet(b))+(discountTotal(b)?' (after '+fmtMoney(discountTotal(b))+' discount)':'')+' | Advance: '+fmtMoney(b.advanceAmount)+(b.advanceDate?' on '+fmtDate(b.advanceDate):''),
     allocSummary(b) ? 'Allocated: '+allocSummary(b) : '',
     'Booking date: '+fmtDate(b.bookingDate),
@@ -2505,21 +2556,23 @@ function bookingCalEvent(b){
     'Balance due: '+fmtMoney(balanceDue(b))
   ].filter(Boolean).join('\n');
   return {title: b.eventType+' — '+b.name, details: details, location: locationText(b),
-    date: b.eventDate, startTime: b.startTime||'', endTime: b.endTime||'', bookingId: b.id};
+    date: b.eventDate, startTime: slotCalTime(b.startSlot, b.startTime), endTime: '', bookingId: b.id};
 }
 function calLabel(){ var m = (DB.settings.calendar||{}).method; return m==='ics' ? 'Add to phone calendar' : 'Add to Google Calendar'; }
+// Follow-ups go into the calendar at 10:00 in the morning on the follow-up's date.
 function followupCalEvent(f, inquiryName){
-  var start = new Date(f.dueAt);
+  var tz = (DB.settings.calendar||{}).timezone || browserTz();
   return {title:'Follow up: '+(inquiryName||'Inquiry'), details: f.note || 'Follow-up reminder from ReY Events Manager',
-    start: start, end: new Date(start.getTime()+30*60000)};
+    date: dateInTz(new Date(f.dueAt), tz), startTime:'10:00', endTime:'10:30'};
 }
 
 var ALLOC_OTHER = '__other';
-var ALLOC_GROUPS = [
-  {key:'equipment', field:'equipmentResourceIds', label:'Equipment setup', chip:'bkEquip', types:['equipment'], empty:'No equipment added yet'},
-  {key:'transport', field:'transportResourceIds', label:'Transport', chip:'bkTransport', types:['transport'], empty:'No transport added yet'},
-  {key:'other', field:'extraResourceIds', label:'Other resources / crew', chip:'bkOther', types:['crew','other'], empty:'No crew or other resources added yet'}
-];
+function allocGroups(){
+  return resGroups().map(function(g, i){
+    var a = RES_ALLOC.find(function(x){ return x.key===g.alloc; }) || RES_ALLOC[2];
+    return {key:g.key, field:a.field, label:g.label, chip:'bkGrp'+i, types:[g.key], empty:'Nothing in '+g.label+' yet'};
+  });
+}
 function allocGroupHtml(g, b){
   var list = DB.resources.filter(function(r){ return g.types.indexOf(r.type)>-1; });
   var sel = b[g.field] || [], custom = (b.allocCustom||{})[g.key] || '';
@@ -2540,7 +2593,7 @@ function wireAllocGroup(g, b){
 }
 function allocSummary(b){
   var names = allocatedResources(b).map(function(r){return r.name;});
-  ['equipment','transport','other'].forEach(function(k){ var c = (b.allocCustom||{})[k]; if(c) names.push(c); });
+  Object.keys(b.allocCustom||{}).forEach(function(k){ var c = b.allocCustom[k]; if(c) names.push(c); });
   return names.join(', ');
 }
 function paymentRowsHtml(b, ctx){
@@ -2582,7 +2635,7 @@ function openBookingDetail(id){
         '<div style="font-weight:700;font-size:16px;">'+esc(b.name)+'</div><span class="badge '+(paid?b.status:'open')+'">'+(paid?b.status:'quote')+'</span>' +
       '</div>' +
       '<div class="kv"><span class="k">Event</span><span class="v">'+esc(b.eventType)+' · '+fmtDate(b.eventDate)+'</span></div>' +
-      (b.startTime ? '<div class="kv"><span class="k">Time</span><span class="v">'+fmtTime(b.startTime)+(b.endTime?' – '+fmtTime(b.endTime):'')+'</span></div>' : '') +
+      (slotText(b.startSlot,b.startTime) ? '<div class="kv"><span class="k">Start</span><span class="v">'+esc(slotText(b.startSlot,b.startTime))+'</span></div>' : '') +
       '<div class="kv"><span class="k">Party hall</span><span class="v">'+esc(b.partyHall||'—')+'</span></div>' +
       '<div class="kv"><span class="k">Location</span><span class="v">'+esc(b.location||'—')+(b.area?' · '+esc(b.area):'')+'</span></div>' +
       '<div class="kv"><span class="k">Phone</span><span class="v">'+esc(b.phone||'—')+(b.altPhone?' / '+esc(b.altPhone):'')+'</span></div>' +
@@ -2596,12 +2649,17 @@ function openBookingDetail(id){
     '</div>' +
     '<div style="margin-bottom:14px;display:flex;flex-direction:column;gap:8px;">'+calButton(bookingCalEvent(b), calLabel()+(b.calendarAdded?' again':''), 'btn ghost')+
       calEditButton(bookingCalEvent(b), 'Edit in Google Calendar ('+fmtDateShort(b.eventDate)+')', 'btn ghost')+
-      (b.startTime ? '' : '<div class="hint" style="margin-top:6px;">No start time set, so this goes in as an all-day event. Tap Edit (top right) to add a time.</div>')+'</div>' +
+      (slotCalTime(b.startSlot,b.startTime) ? '' : '<div class="hint" style="margin-top:6px;">No start time set, so this goes in as an all-day event. Tap Edit (top right) to add one.</div>')+'</div>' +
+    '<div class="section-title">Send to client</div>' +
+    '<div class="card" style="margin-bottom:14px;"><div class="btnrow">' +
+      (paid ? '<button class="btn ghost" onclick="openClientConfirmation(\''+b.id+'\')">Confirmation</button>' : '') +
+      '<button class="btn ghost" onclick="openTeaserPoster(\''+b.id+'\')">Teaser poster</button></div>' +
+      '<div class="hint" style="margin:8px 0 0;">'+(paid ? 'Confirmation: a message to copy or a card to screenshot, with the event details, the items marked “share with client” and the payments so far. ' : '')+'Poster: a party-style teaser to download and forward.</div></div>' +
     '<div class="section-title">Timeline <span style="opacity:.6;text-transform:none;font-weight:600;">— tap an entry to edit</span></div>' +
     '<div class="card" style="margin-bottom:14px;">'+timeline+'</div>' +
     '<div class="section-title">Allocation</div>' +
     '<div class="card" style="margin-bottom:14px;">' +
-      ALLOC_GROUPS.map(function(g){ return allocGroupHtml(g, b); }).join('') +
+      allocGroups().map(function(g){ return allocGroupHtml(g, b); }).join('') +
       '<button class="btn ghost sm" style="width:100%;margin-top:4px;" onclick="saveAllocation(\''+b.id+'\')">Save allocation</button>' +
     '</div>' +
     '<div class="section-title">Payments <span style="opacity:.6;text-transform:none;font-weight:600;">— tap one to edit</span></div>' +
@@ -2626,7 +2684,7 @@ function openBookingDetail(id){
 
   openSheet(paid ? 'Booking' : 'Quote', body);
   setSheetHeadExtra('<button class="btn ghost sm" onclick="openBookingEditForm(\''+b.id+'\')">Edit</button>');
-  ALLOC_GROUPS.forEach(function(g){ wireAllocGroup(g, b); });
+  allocGroups().forEach(function(g){ wireAllocGroup(g, b); });
 }
 function openBookingEditForm(id){
   var b = DB.bookings.find(function(x){return x.id===id;});
@@ -2643,10 +2701,7 @@ function openBookingEditForm(id){
     locationPickerHtml('be', b.location, b.area) +
     '<div class="field"><label>Booking date</label><input type="date" id="beBkDate" value="'+esc(b.bookingDate||'')+'"></div>' +
     '<div class="field"><label>Event date</label><input type="date" id="beDate" value="'+esc(b.eventDate)+'"></div>' +
-    '<div style="display:flex;gap:8px;">' +
-      '<div class="field" style="flex:1"><label>Start time</label><input type="time" id="beStart" value="'+esc(b.startTime||'')+'"></div>' +
-      '<div class="field" style="flex:1"><label>End time <span style="opacity:.6">(optional)</span></label><input type="time" id="beEnd" value="'+esc(b.endTime||'')+'"></div>' +
-    '</div>' +
+    slotPickerHtml('be', 'Start time', b.startSlot, b.startTime) +
     '<div id="beConflict"></div>' +
     '<div class="field"><label>Booking amount (₹)</label><input type="number" id="beTotal" value="'+(Number(b.totalAmount)||0)+'"></div>' +
     '<div class="hint" style="margin:-8px 0 14px;">Before discounts. Payments and discounts are edited from their own sections on the booking.</div>' +
@@ -2661,6 +2716,7 @@ function openBookingEditForm(id){
   wireChips('beStatus', false, function(){});
   wireLocationPicker('be');
   wireContactPicker('be');
+  wireSlotPicker('be');
   var beNameEl = document.getElementById('beName'), bePhoneEl = document.getElementById('bePhone');
   var beCli = wireClientPicker('beCli', {
     selected: b.clientId || '', newFirst: true,
@@ -2692,7 +2748,7 @@ function openBookingEditForm(id){
     b.eventType = eventType; b.partyHall = document.getElementById('beHall').value.trim();
     b.location = loc.location; b.area = loc.area;
     b.bookingDate = document.getElementById('beBkDate').value || b.bookingDate;
-    b.eventDate = d; b.startTime = document.getElementById('beStart').value; b.endTime = document.getElementById('beEnd').value;
+    b.eventDate = d; var bs = readSlotPicker('be'); b.startSlot = bs.slot; b.startTime = bs.time; b.endTime = '';
     b.totalAmount = total; b.status = status;
     b.notes = document.getElementById('beNotes').value.trim(); b.updatedAt = nowIso();
     var inq = DB.inquiries.find(function(x){return x.id===b.inquiryId;});
@@ -2707,9 +2763,11 @@ function saveAllocation(bookingId){
   var b = DB.bookings.find(function(x){return x.id===bookingId;});
   if(!b) return;
   b.allocCustom = b.allocCustom || {};
-  ALLOC_GROUPS.forEach(function(g){
+  // Several groups can feed the same list, so rebuild each list from every group's picks.
+  RES_ALLOC.forEach(function(a){ b[a.field] = []; });
+  allocGroups().forEach(function(g){
     var vals = getChipValue(g.chip, true);
-    b[g.field] = vals.filter(function(v){ return v!==ALLOC_OTHER && DB.resources.some(function(r){return r.id===v;}); });
+    vals.forEach(function(v){ if(v!==ALLOC_OTHER && DB.resources.some(function(r){return r.id===v;}) && b[g.field].indexOf(v)<0) b[g.field].push(v); });
     b.allocCustom[g.key] = vals.indexOf(ALLOC_OTHER)>-1 ? document.getElementById(g.chip+'Custom').value.trim() : '';
   });
   saveData(); openBookingDetail(bookingId); if(renderers[currentTab]) renderers[currentTab](); toast('Allocation saved');
@@ -3062,17 +3120,293 @@ function bookingSpendCardHtml(b){
     '</div>';
 }
 
+/* ================================ SEND TO CLIENT ================================ */
+function longDate(d){ if(!d) return '—'; var dt = new Date(d+'T00:00:00'); return isNaN(dt) ? d : dt.toLocaleDateString('en-IN',{weekday:'long', day:'numeric', month:'long', year:'numeric'}); }
+function sharedResources(b){
+  var by = {};
+  allocatedResources(b).filter(function(r){ return r.shareWithClient; }).forEach(function(r){
+    var g = resGroupLabel(r.type); (by[g] = by[g] || []).push(r.name);
+  });
+  return resGroups().map(function(g){ return {group:g.label, items:by[g.label]||[]}; }).filter(function(x){ return x.items.length; });
+}
+function clientPayments(b){
+  return (b.payments||[]).slice().sort(function(x,y){ return (x.date||'').localeCompare(y.date||''); }).map(function(p){
+    return {date:p.date, amount:Number(p.amount)||0, method:p.method||'', advance: !!(p.isAdvance || p.note==='Advance payment')};
+  });
+}
+function clientMessage(b){
+  var biz = DB.settings.businessName || 'ReY Events', ph = DB.settings.businessPhone || '';
+  var res = sharedResources(b), pays = clientPayments(b), disc = discountTotal(b);
+  var L = ['*'+biz+' – Booking confirmation*', '', 'Dear '+(b.name||'customer')+',', 'Thank you for booking with us. Here are your event details:', '',
+    '*Event:* '+(b.eventType||'—'), '*Date:* '+longDate(b.eventDate)];
+  if(slotText(b.startSlot,b.startTime)) L.push('*Start:* '+slotText(b.startSlot,b.startTime));
+  if(b.partyHall) L.push('*Venue:* '+b.partyHall);
+  var place = [b.location, b.area].filter(function(x){ return x && String(x).trim(); }).join(', ');
+  if(place) L.push('*Location:* '+place);
+  if(res.length){ L.push('', '*Booked for you*'); res.forEach(function(r){ L.push('• '+r.group+': '+r.items.join(', ')); }); }
+  L.push('', '*Payments*');
+  if(pays.length) pays.forEach(function(p){ L.push('• '+fmtDate(p.date)+' – '+fmtMoney(p.amount)+(p.advance?' (advance)':'')+(p.method?' via '+p.method:'')); });
+  else L.push('• No payment received yet');
+  L.push('Total: '+fmtMoney(bookingNet(b))+(disc?' (after '+fmtMoney(disc)+' discount)':''), 'Paid: '+fmtMoney(paidSoFarAll(b)), 'Balance: '+fmtMoney(balanceDue(b)));
+  L.push('', ph ? 'For any questions, call '+ph+'.' : 'Reply to this message for any questions.', '– '+biz);
+  return L.join('\n');
+}
+function clientCardHtml(b){
+  var biz = DB.settings.businessName || 'ReY Events', ph = DB.settings.businessPhone || '';
+  var res = sharedResources(b), pays = clientPayments(b), net = bookingNet(b), paidAmt = paidSoFarAll(b), disc = discountTotal(b);
+  var place = [b.location, b.area].filter(function(x){ return x && String(x).trim(); }).join(', ');
+  function row(k, v){ return v ? '<div class="cc-row"><span>'+k+'</span><b>'+esc(v)+'</b></div>' : ''; }
+  return '<div class="cconf" id="clientCard">' +
+    '<div class="cc-top"><div class="cc-biz">'+esc(biz)+'</div><div class="cc-title">Booking confirmed</div><div class="cc-for">for '+esc(b.name||'')+'</div></div>' +
+    '<div class="cc-body">' +
+      row('Event', b.eventType) + row('Date', longDate(b.eventDate)) + row('Start', slotText(b.startSlot,b.startTime)) + row('Venue', b.partyHall) + row('Location', place) +
+      (res.length ? '<div class="cc-h">Booked for you</div>' + res.map(function(r){ return '<div class="cc-res"><span>'+esc(r.group)+'</span><div>'+r.items.map(function(n){ return '<i>'+esc(n)+'</i>'; }).join('')+'</div></div>'; }).join('') : '') +
+      '<div class="cc-h">Payments</div>' +
+      '<div class="cc-tl">' + (pays.length ? pays.map(function(p){ return '<div class="cc-tli"><span class="cc-dot"></span><div><b>'+fmtMoney(p.amount)+'</b>'+(p.advance?' · advance':'')+'<small>'+fmtDate(p.date)+(p.method?' · '+esc(p.method):'')+'</small></div></div>'; }).join('') : '<div class="cc-tli"><span class="cc-dot off"></span><div>No payment received yet</div></div>') + '</div>' +
+      '<div class="cc-sum"><div><span>Total'+(disc?' (after '+fmtMoney(disc)+' discount)':'')+'</span><b>'+fmtMoney(net)+'</b></div><div><span>Paid</span><b>'+fmtMoney(paidAmt)+'</b></div><div class="cc-bal"><span>Balance</span><b>'+fmtMoney(balanceDue(b))+'</b></div>' +
+        '<div class="cc-bar"><i style="width:'+(net ? Math.min(100, 100*paidAmt/net) : 0)+'%"></i></div></div>' +
+    '</div>' +
+    '<div class="cc-foot">Thank you for choosing '+esc(biz)+(ph ? ' · '+esc(ph) : '')+'</div>' +
+  '</div>';
+}
+function waNumber(p){ var d = String(p||'').replace(/\D/g,''); if(d.length===10) d = '91'+d; if(d.length===11 && d[0]==='0') d = '91'+d.slice(1); return d.length>=11 ? d : ''; }
+function copyText(t){
+  if(navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(t);
+  return new Promise(function(ok, no){ try{ var ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); ok(); }catch(e){ no(e); } });
+}
+function openClientConfirmation(id){
+  var b = DB.bookings.find(function(x){ return x.id===id; }); if(!b) return;
+  var msg = clientMessage(b), wa = waNumber(b.phone), noRes = !sharedResources(b).length;
+  var body =
+    '<div class="seg2" role="tablist"><button class="on" id="ccTabCard" role="tab">Snapshot</button><button id="ccTabText" role="tab">Message</button></div>' +
+    '<div id="ccCardWrap">'+clientCardHtml(b)+'<div class="hint" style="margin-top:10px;">Take a screenshot of the card and send it to the client.</div></div>' +
+    '<div id="ccTextWrap" style="display:none;"><textarea id="ccText" rows="16" style="font-size:13px;line-height:1.45;">'+esc(msg)+'</textarea>' +
+      '<div class="hint">You can edit the text before copying. *Stars* show as bold in WhatsApp.</div></div>' +
+    (noRes ? '<div class="hint" style="margin-top:8px;">No items on this booking are marked “share with client”. Mark them under Resources to list them here.</div>' : '');
+  var foot = '<button class="btn ghost" id="ccCopy">Copy message</button>' +
+    (wa ? '<a class="btn primary" id="ccWa" target="_blank" rel="noopener" href="#">WhatsApp '+esc(b.name.split(' ')[0]||'client')+'</a>' : '') +
+    (navigator.share ? '<button class="btn ghost" id="ccShare">Share…</button>' : '');
+  openSheet('Confirmation for client', body, foot);
+  function cur(){ return document.getElementById('ccText').value; }
+  function tab(card){
+    document.getElementById('ccTabCard').classList.toggle('on', card); document.getElementById('ccTabText').classList.toggle('on', !card);
+    document.getElementById('ccCardWrap').style.display = card ? '' : 'none'; document.getElementById('ccTextWrap').style.display = card ? 'none' : '';
+  }
+  document.getElementById('ccTabCard').onclick = function(){ tab(true); };
+  document.getElementById('ccTabText').onclick = function(){ tab(false); };
+  document.getElementById('ccCopy').onclick = function(){ copyText(cur()).then(function(){ toast('Message copied'); }, function(){ tab(false); toast('Select the text and copy it'); }); };
+  var waBtn = document.getElementById('ccWa');
+  if(waBtn) waBtn.onclick = function(){ waBtn.href = 'https://wa.me/'+wa+'?text='+encodeURIComponent(cur()); };
+  var sh = document.getElementById('ccShare');
+  if(sh) sh.onclick = function(){ navigator.share({text: cur()}).catch(function(){}); };
+}
+
+/* ---- Teaser poster: a party background drawn on a canvas, with the event details on top. ---- */
+var POSTER_THEMES = [
+  {key:'concert', bg:['#1a0b3b','#3a0f5e','#0b0420'], beams:['#ff3ea5','#7c5cff','#29d3ff','#ffd23f'], crowd:'#07020f', accent:'#ffd23f'},
+  {key:'wedding', bg:['#4a0d1a','#8a1c2b','#250509'], beams:['#ffcf66','#ffb347','#ffe3a3'], crowd:'#1a0306', accent:'#ffcf66', lights:true},
+  {key:'confetti', bg:['#ff5f6d','#c9306f','#5b1a7a'], beams:['#ffffff','#ffe066'], crowd:'#2a0b33', accent:'#ffe066', confetti:true},
+  {key:'neon', bg:['#020b1f','#06224a','#010612'], beams:['#00f0ff','#ff00c8','#39ff14'], crowd:'#00030a', accent:'#00f0ff', grid:true},
+  {key:'sunset', bg:['#ff9a3c','#ff4e50','#3a0c4a'], beams:['#ffe29a','#ffb199'], crowd:'#1d0626', accent:'#ffe29a', confetti:true}
+];
+function rngFrom(seed){ var x = seed % 2147483647; if(x<=0) x += 2147483646; return function(){ x = x*16807 % 2147483647; return (x-1)/2147483646; }; }
+function posterHeadline(t){
+  t = String(t||'').toLowerCase();
+  if(/wedding|reception|sangeet|mehendi|engagement/.test(t)) return 'SAVE THE DATE';
+  if(/birthday/.test(t)) return "LET'S CELEBRATE";
+  if(/corporate|college|school/.test(t)) return "YOU'RE INVITED";
+  return 'GET READY TO PARTY';
+}
+function drawPosterBg(ctx, W, H, th, rnd){
+  var g = ctx.createLinearGradient(0, 0, W*0.3, H);
+  g.addColorStop(0, th.bg[0]); g.addColorStop(0.55, th.bg[1]); g.addColorStop(1, th.bg[2]);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'lighter';
+  // stage beams from the top
+  var nb = 4 + Math.floor(rnd()*3);
+  for(var i=0;i<nb;i++){
+    var x0 = W*(0.1 + 0.8*rnd()), ang = (rnd()-0.5)*0.9, len = H*1.05, wid = 90 + rnd()*170;
+    var col = th.beams[i % th.beams.length];
+    ctx.save(); ctx.translate(x0, -20); ctx.rotate(ang);
+    var bg = ctx.createLinearGradient(0, 0, 0, len); bg.addColorStop(0, col+'cc'); bg.addColorStop(0.6, col+'22'); bg.addColorStop(1, col+'00');
+    ctx.fillStyle = bg; ctx.beginPath(); ctx.moveTo(-8, 0); ctx.lineTo(8, 0); ctx.lineTo(wid, len); ctx.lineTo(-wid, len); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  // bokeh
+  for(var k=0;k<46;k++){
+    var bx = rnd()*W, by = rnd()*H*0.8, br = 6 + rnd()*34, bc = th.beams[k % th.beams.length];
+    var rg = ctx.createRadialGradient(bx, by, 0, bx, by, br); rg.addColorStop(0, bc+'88'); rg.addColorStop(1, bc+'00');
+    ctx.fillStyle = rg; ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  if(th.lights){ // fairy-light strings
+    for(var s2=0;s2<3;s2++){
+      var y0 = 80 + s2*70 + rnd()*30, sag = 60 + rnd()*50;
+      ctx.strokeStyle = 'rgba(255,230,170,.35)'; ctx.lineWidth = 2; ctx.beginPath();
+      for(var x=0;x<=W;x+=10){ var y = y0 + sag*Math.sin(Math.PI*x/W); if(x===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); } ctx.stroke();
+      for(var x2=20;x2<W;x2+=46){ var y2 = y0 + sag*Math.sin(Math.PI*x2/W)+6;
+        var lg = ctx.createRadialGradient(x2,y2,0,x2,y2,16); lg.addColorStop(0,'rgba(255,236,180,1)'); lg.addColorStop(0.3,'rgba(255,200,90,.7)'); lg.addColorStop(1,'rgba(255,200,90,0)');
+        ctx.fillStyle = lg; ctx.beginPath(); ctx.arc(x2,y2,16,0,Math.PI*2); ctx.fill(); }
+    }
+  }
+  if(th.grid){ // neon floor
+    ctx.strokeStyle = th.beams[0]+'55'; ctx.lineWidth = 2;
+    var hz = H*0.68;
+    for(var gx=-10; gx<=10; gx++){ ctx.beginPath(); ctx.moveTo(W/2 + gx*20, hz); ctx.lineTo(W/2 + gx*160, H); ctx.stroke(); }
+    for(var gy=0; gy<9; gy++){ var yy = hz + (H-hz)*Math.pow(gy/8, 1.8); ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(W, yy); ctx.stroke(); }
+  }
+  if(th.confetti){
+    var cols = ['#ffe066','#ffffff','#4dd0e1','#ff8a65','#b388ff','#69f0ae'];
+    for(var c=0;c<140;c++){
+      ctx.save(); ctx.translate(rnd()*W, rnd()*H*0.85); ctx.rotate(rnd()*Math.PI);
+      ctx.fillStyle = cols[c % cols.length]; ctx.globalAlpha = 0.55 + rnd()*0.45;
+      if(c%3===0){ ctx.beginPath(); ctx.arc(0,0,5+rnd()*5,0,Math.PI*2); ctx.fill(); } else ctx.fillRect(-7,-3,14+rnd()*8,6);
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+  drawCrowd(ctx, W, H, th, rnd);
+}
+// Silhouettes of a dancing crowd along the bottom: rows from the back (small, lighter) to the front.
+function drawCrowd(ctx, W, H, th, rnd){
+  var rows = [{y:H*0.80, s:0.62, a:0.55}, {y:H*0.87, s:0.82, a:0.8}, {y:H*0.95, s:1.05, a:1}];
+  rows.forEach(function(row){
+    ctx.fillStyle = th.crowd; ctx.globalAlpha = row.a;
+    var x = -30 + rnd()*30;
+    while(x < W+40){
+      var sc = row.s*(0.85 + rnd()*0.3), hy = row.y - 92*sc + (rnd()-0.5)*14*sc;
+      // shoulders/body
+      ctx.beginPath(); ctx.ellipse(x, hy + 92*sc, 46*sc, 60*sc, 0, Math.PI, 0); ctx.fill();
+      ctx.fillRect(x-46*sc, hy+92*sc-1, 92*sc, H);
+      // neck + head
+      ctx.fillRect(x-9*sc, hy+18*sc, 18*sc, 30*sc);
+      ctx.beginPath(); ctx.ellipse(x, hy, 21*sc, 26*sc, 0, 0, Math.PI*2); ctx.fill();
+      // raised arms on some
+      var r = rnd();
+      if(r < 0.45){
+        ctx.lineCap = 'round'; ctx.strokeStyle = th.crowd; ctx.lineWidth = 15*sc;
+        var side = r < 0.2 ? [-1, 1] : [rnd() < 0.5 ? -1 : 1];
+        side.forEach(function(sd){
+          var ex = x + sd*(44 + rnd()*20)*sc, ey = hy - (40 + rnd()*40)*sc, hx = x + sd*(30 + rnd()*40)*sc, hy2 = hy - (95 + rnd()*45)*sc;
+          ctx.beginPath(); ctx.moveTo(x + sd*36*sc, hy + 62*sc); ctx.quadraticCurveTo(ex, ey + 40*sc, hx, hy2); ctx.stroke();
+          ctx.beginPath(); ctx.arc(hx, hy2, 9*sc, 0, Math.PI*2); ctx.fill();
+          if(rnd() < 0.3){ // phone light
+            ctx.save(); ctx.globalAlpha = 0.9; var pl = ctx.createRadialGradient(hx, hy2-6*sc, 0, hx, hy2-6*sc, 26*sc);
+            pl.addColorStop(0, 'rgba(255,255,255,.95)'); pl.addColorStop(1, 'rgba(255,255,255,0)'); ctx.fillStyle = pl;
+            ctx.beginPath(); ctx.arc(hx, hy2-6*sc, 26*sc, 0, Math.PI*2); ctx.fill(); ctx.restore(); ctx.fillStyle = th.crowd;
+          }
+        });
+      }
+      x += (62 + rnd()*44)*row.s;
+    }
+  });
+  ctx.globalAlpha = 1;
+  var fade = ctx.createLinearGradient(0, H*0.72, 0, H); fade.addColorStop(0, 'rgba(0,0,0,0)'); fade.addColorStop(1, 'rgba(0,0,0,.55)');
+  ctx.fillStyle = fade; ctx.fillRect(0, H*0.72, W, H*0.28);
+}
+function fitFont(ctx, text, weight, family, maxW, start, min){
+  var sz = start;
+  do { ctx.font = weight+' '+sz+'px '+family; if(ctx.measureText(text).width <= maxW) break; sz -= 4; } while(sz > min);
+  return sz;
+}
+function wrapLines(ctx, text, maxW){
+  var words = String(text||'').split(/\s+/), lines = [], cur = '';
+  words.forEach(function(w){ var t = cur ? cur+' '+w : w; if(ctx.measureText(t).width > maxW && cur){ lines.push(cur); cur = w; } else cur = t; });
+  if(cur) lines.push(cur); return lines;
+}
+function drawPoster(canvas, b, themeIdx, seed){
+  var W = 1080, H = 1350, ctx = canvas.getContext('2d'); canvas.width = W; canvas.height = H;
+  var th = POSTER_THEMES[themeIdx % POSTER_THEMES.length], rnd = rngFrom(seed);
+  drawPosterBg(ctx, W, H, th, rnd);
+  // soft dark scrim behind the title so it stays readable on bright backgrounds
+  var scrim = ctx.createLinearGradient(0, 0, 0, 470); scrim.addColorStop(0, 'rgba(0,0,0,.5)'); scrim.addColorStop(0.7, 'rgba(0,0,0,.28)'); scrim.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = scrim; ctx.fillRect(0, 0, W, 470);
+  var SORA = "'Sora', 'Inter', sans-serif", INTER = "'Inter', sans-serif";
+  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = 18;
+  // headline
+  ctx.fillStyle = th.accent; ctx.font = '700 38px '+INTER;
+  var hl = posterHeadline(b.eventType); if(ctx.letterSpacing!==undefined) ctx.letterSpacing = '10px';
+  ctx.fillText(hl, W/2, 170); if(ctx.letterSpacing!==undefined) ctx.letterSpacing = '0px';
+  // client name
+  var name = String(b.name||'').trim() || 'Our guest';
+  ctx.fillStyle = '#ffffff'; var ns = fitFont(ctx, name, '800', SORA, W-140, 124, 56);
+  ctx.fillText(name, W/2, 315);
+  // event type
+  ctx.fillStyle = th.accent; fitFont(ctx, b.eventType||'Celebration', '700', SORA, W-200, 66, 36);
+  ctx.fillText(b.eventType || 'Celebration', W/2, 315 + Math.max(84, ns*0.75));
+  // info panel
+  var py = 480, pw = W-160, px = 80;
+  var lines = [];
+  lines.push(['DATE', longDate(b.eventDate)]);
+  if(slotText(b.startSlot,b.startTime)) lines.push(['STARTS', slotText(b.startSlot,b.startTime)]);
+  if(b.partyHall) lines.push(['PARTY HALL', b.partyHall]);
+  var place = [b.location, b.area].filter(function(x){ return x && String(x).trim(); }).join(', ');
+  if(place) lines.push(['VENUE', place]);
+  ctx.shadowBlur = 0; ctx.font = '600 40px '+INTER;
+  var blocks = lines.map(function(l){ return {k:l[0], v: wrapLines(ctx, l[1], pw-80).slice(0,2)}; });
+  var ph = 50 + blocks.reduce(function(s2, bl){ return s2 + 38 + bl.v.length*50 + 22; }, 0);
+  ctx.fillStyle = 'rgba(0,0,0,.46)'; ctx.strokeStyle = 'rgba(255,255,255,.28)'; ctx.lineWidth = 2;
+  ctx.beginPath(); if(ctx.roundRect) ctx.roundRect(px, py, pw, ph, 34); else ctx.rect(px, py, pw, ph); ctx.fill(); ctx.stroke();
+  var y = py + 60;
+  blocks.forEach(function(bl){
+    ctx.fillStyle = th.accent; ctx.font = '700 24px '+INTER; if(ctx.letterSpacing!==undefined) ctx.letterSpacing = '6px';
+    ctx.fillText(bl.k, W/2, y); if(ctx.letterSpacing!==undefined) ctx.letterSpacing = '0px';
+    ctx.fillStyle = '#ffffff'; ctx.font = '600 40px '+INTER;
+    bl.v.forEach(function(t, i){ ctx.fillText(t, W/2, y + 50 + i*50); });
+    y += 38 + bl.v.length*50 + 22;
+  });
+  // footer
+  var biz = DB.settings.businessName || 'ReY Events', bph = DB.settings.businessPhone || '';
+  ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 14;
+  ctx.fillStyle = '#ffffff'; ctx.font = '700 34px '+SORA; ctx.fillText(biz, W/2, H-78);
+  ctx.font = '500 26px '+INTER; ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillText('Sound · Lights · DJ'+(bph ? '  ·  '+bph : ''), W/2, H-38);
+  ctx.shadowBlur = 0;
+}
+function openTeaserPoster(id){
+  var b = DB.bookings.find(function(x){ return x.id===id; }); if(!b) return;
+  var state = {theme: Math.floor(Math.random()*POSTER_THEMES.length), seed: Math.floor(Math.random()*1e9)+1};
+  var body = '<canvas id="posterCanvas" class="poster-canvas" role="img" aria-label="Teaser poster for '+esc(b.name)+'"></canvas>' +
+    '<div class="hint" style="margin-top:10px;">Tap <b>New background</b> for a different look. Download it, share it, or take a screenshot to forward to the client.</div>';
+  var foot = '<button class="btn ghost" id="pNew">New background</button><button class="btn primary" id="pSave">Download</button>' +
+    (navigator.share ? '<button class="btn ghost" id="pShare">Share…</button>' : '');
+  openSheet('Teaser poster', body, foot);
+  var cv = document.getElementById('posterCanvas');
+  function draw(){ drawPoster(cv, b, state.theme, state.seed); }
+  var fontsReady = (document.fonts && document.fonts.load) ? Promise.all([document.fonts.load("800 60px 'Sora'"), document.fonts.load("700 30px 'Inter'"), document.fonts.load("600 30px 'Inter'")]).catch(function(){}) : Promise.resolve();
+  draw(); fontsReady.then(draw);
+  var fname = 'Teaser_'+String(b.name||'client').replace(/[^\w]+/g,'_')+'_'+(b.eventDate||'')+'.png';
+  document.getElementById('pNew').onclick = function(){ state.theme = (state.theme + 1 + Math.floor(Math.random()*(POSTER_THEMES.length-1))) % POSTER_THEMES.length; state.seed = Math.floor(Math.random()*1e9)+1; draw(); };
+  document.getElementById('pSave').onclick = function(){
+    cv.toBlob(function(blob){ var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fname; document.body.appendChild(a); a.click();
+      setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1500); toast('Poster downloaded'); }, 'image/png');
+  };
+  var sh = document.getElementById('pShare');
+  if(sh) sh.onclick = function(){
+    cv.toBlob(function(blob){
+      var file = new File([blob], fname, {type:'image/png'});
+      if(navigator.canShare && navigator.canShare({files:[file]})) navigator.share({files:[file], title: b.eventType+' – '+b.name}).catch(function(){});
+      else { toast('Sharing images isn\'t supported here — use Download'); }
+    }, 'image/png');
+  };
+}
+
 /* ================================ RESOURCES ================================ */
 function renderResources(){
   var el = document.getElementById('view-resources');
-  var html = '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">' +
+  var html = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap;">' +
     '<h2 class="disp" style="margin:0;">Resources</h2>' +
-    '<button class="btn primary sm" onclick="openResourceForm()">+ Add</button></div>';
-  RESOURCE_TYPES.forEach(function(t){
-    var items = DB.resources.filter(function(r){return r.type===t.key;});
-    html += '<div class="section-title">'+t.label+'</div><div class="card" style="padding:6px 10px;margin-bottom:6px;">';
-    html += items.length ? items.map(resourceRow).join('') : emptyState('No '+t.label.toLowerCase()+' yet','Tap + Add to create one.');
-    html += '</div>';
+    '<div class="btnrow" style="width:auto;gap:8px;"><button class="btn ghost sm" style="white-space:nowrap;" onclick="openResGroupForm()">+ Group</button>' +
+    '<button class="btn primary sm" style="white-space:nowrap;" onclick="openResourceForm()">+ Item</button></div></div>' +
+    '<div class="hint" style="margin:-4px 0 12px;">Items marked <b>Shared with client</b> appear on the booking confirmation you send to clients.</div>';
+  resGroups().forEach(function(g){
+    var items = DB.resources.filter(function(r){return r.type===g.key;});
+    var a = RES_ALLOC.find(function(x){ return x.key===g.alloc; }) || RES_ALLOC[2];
+    html += '<div class="resgrp-head"><div class="section-title">'+esc(g.label)+' <span style="opacity:.6;text-transform:none;font-weight:600;">· '+items.length+'</span></div>' +
+      '<button class="btn ghost sm" aria-label="Edit group '+esc(g.label)+'" onclick="openResGroupForm(\''+g.key+'\')">Edit</button>' +
+      '<button class="btn ghost sm" aria-label="Add to '+esc(g.label)+'" onclick="openResourceForm(null,\''+g.key+'\')">+ Add</button></div>' +
+      '<div class="card" style="padding:6px 10px;margin-bottom:6px;">' +
+      (items.length ? items.map(resourceRow).join('') : emptyState('Nothing in '+g.label+' yet','Tap + Add to put an item in this group.')) + '</div>';
   });
   el.innerHTML = html;
 }
@@ -3080,42 +3414,95 @@ function resourceRow(r){
   var usedCount = liveBookings().filter(function(b){ return allocatedResources(b).some(function(x){return x.id===r.id;}); }).length;
   var sub = [r.notes||'', usedCount ? 'used in '+usedCount+' booking(s)' : ''].filter(Boolean).join(' · ');
   return '<div class="list-row">' +
-    '<div class="row-main"><div class="row-title">'+esc(r.name)+(r.active?'':' <span class="badge cancelled" style="margin-left:4px;">inactive</span>')+'</div>' +
+    '<div class="row-main"><div class="row-title">'+esc(r.name)+(r.active?'':' <span class="badge cancelled" style="margin-left:4px;">inactive</span>')+
+      (r.shareWithClient?' <span class="badge confirmed" style="margin-left:4px;">shared with client</span>':'')+'</div>' +
     '<div class="row-sub">'+esc(sub)+'</div></div>' +
     '<div class="btnrow" style="width:auto;gap:6px;">' +
-      '<button class="iconbtn" onclick="openResourceForm(\''+r.id+'\')"><svg viewBox="0 0 24 24" fill="none"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
-      '<button class="iconbtn" onclick="deleteResource(\''+r.id+'\')"><svg viewBox="0 0 24 24" fill="none"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
+      '<button class="iconbtn" aria-label="Edit '+esc(r.name)+'" onclick="openResourceForm(\''+r.id+'\')"><svg viewBox="0 0 24 24" fill="none"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
+      '<button class="iconbtn" aria-label="Delete '+esc(r.name)+'" onclick="deleteResource(\''+r.id+'\')"><svg viewBox="0 0 24 24" fill="none"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
     '</div></div>';
 }
 renderers.resources = renderResources;
-function openResourceForm(id){
-  var r = id ? DB.resources.find(function(x){return x.id===id;}) : null;
+function openResGroupForm(key){
+  var g = key ? resGroup(key) : null;
+  var n = g ? DB.resources.filter(function(r){ return r.type===g.key; }).length : 0;
+  var allocLabel = (RES_ALLOC.find(function(x){ return x.key===(g?g.alloc:'other'); }) || RES_ALLOC[2]).label;
   var body =
-    '<div class="field"><label>Type</label>' + chips('rType', RESOURCE_TYPES.map(function(t){return t.label;}), r ? RESOURCE_TYPES.find(function(t){return t.key===r.type;}).label : 'Equipment') + '</div>' +
+    '<div class="field"><label>Group name</label><input type="text" id="rgName" placeholder="e.g. Lighting, Dancers, Special effects" value="'+esc(g?g.label:'')+'"></div>' +
+    '<div class="field"><label>On a booking, items in this group count as</label>' + chips('rgAlloc', RES_ALLOC.map(function(a){return a.label;}), allocLabel) +
+    '<div class="hint">Equipment and transport feed the margin and coverage numbers on the Insights pages.</div></div>' +
+    (g ? '<div class="hint">'+n+' item'+(n===1?'':'s')+' in this group.'+(n?' Move or delete them to delete the group.':'')+'</div>' : '');
+  var foot = (g && !n && resGroups().length>1 ? '<button class="btn danger" id="rgDelBtn">Delete group</button>' : '') +
+    '<button class="btn primary" id="rgSaveBtn">'+(g?'Save group':'Create group')+'</button>';
+  openSheet(g?'Edit group':'New group', body, foot);
+  wireChips('rgAlloc', false, function(){});
+  document.getElementById('rgSaveBtn').onclick = function(){
+    var name = document.getElementById('rgName').value.trim();
+    if(!name){ toast('Enter a group name'); return; }
+    if(resGroups().some(function(x){ return x!==g && x.label.toLowerCase()===name.toLowerCase(); })){ toast('There is already a group with that name'); return; }
+    var al = getChipValue('rgAlloc', false); if(!al){ toast('Pick how the items count on a booking'); return; }
+    var alloc = RES_ALLOC.find(function(a){ return a.label===al; }).key;
+    if(g){
+      if(g.alloc!==alloc){ // move this group's picks into the right booking list
+        var from = (RES_ALLOC.find(function(a){return a.key===g.alloc;})||RES_ALLOC[2]).field, to = RES_ALLOC.find(function(a){return a.key===alloc;}).field;
+        var ids = DB.resources.filter(function(r){ return r.type===g.key; }).map(function(r){ return r.id; });
+        DB.bookings.forEach(function(b){
+          var moved = (b[from]||[]).filter(function(x){ return ids.indexOf(x)>-1; });
+          b[from] = (b[from]||[]).filter(function(x){ return ids.indexOf(x)<0; });
+          b[to] = (b[to]||[]).concat(moved.filter(function(x){ return (b[to]||[]).indexOf(x)<0; }));
+        });
+      }
+      g.label = name; g.alloc = alloc;
+    } else resGroups().push({key:uid('GRP'), label:name, alloc:alloc});
+    saveData(); closeSheet(); renderResources(); toast('Group saved');
+  };
+  var del = document.getElementById('rgDelBtn');
+  if(del) del.onclick = function(){
+    DB.settings.resourceGroups = resGroups().filter(function(x){ return x!==g; });
+    DB.bookings.forEach(function(b){ if(b.allocCustom) delete b.allocCustom[g.key]; });
+    saveData(); closeSheet(); renderResources(); toast('Group deleted');
+  };
+}
+function openResourceForm(id, groupKey){
+  var r = id ? DB.resources.find(function(x){return x.id===id;}) : null;
+  var cur = resGroupLabel(r ? r.type : (groupKey || resGroups()[0].key));
+  var body =
+    '<div class="field"><label>Group</label>' + chips('rType', resGroups().map(function(g){return g.label;}), cur) +
+    '<div class="hint">Need another group? Use + Group on the Resources page.</div></div>' +
     '<div class="field"><label>Name</label><input type="text" id="rName" placeholder="e.g. Setup 4 / New Tempo Traveller" value="'+esc(r?r.name:'')+'"></div>' +
     '<div class="field"><label>Notes <span style="opacity:.6">(optional)</span></label><textarea id="rNotes" placeholder="Optional">'+esc(r?r.notes:'')+'</textarea></div>' +
+    '<div class="field"><label>Share with client</label>' + chips('rShare', ['Yes','No'], r&&r.shareWithClient?'Yes':'No') +
+    '<div class="hint">Yes = this item is listed on the booking confirmation sent to the client.</div></div>' +
     '<div class="field"><label>Status</label>' + chips('rActive', ['Active','Inactive'], r&&!r.active?'Inactive':'Active') + '</div>';
-  var foot = '<button class="btn primary" id="rSaveBtn">'+(r?'Save changes':'Add resource')+'</button>';
-  openSheet(r?'Edit Resource':'Add Resource', body, foot);
-  wireChips('rType', false, function(){}); wireChips('rActive', false, function(){});
+  var foot = '<button class="btn primary" id="rSaveBtn">'+(r?'Save changes':'Add item')+'</button>';
+  openSheet(r?'Edit item':'Add item', body, foot);
+  wireChips('rType', false, function(){}); wireChips('rActive', false, function(){}); wireChips('rShare', false, function(){});
   document.getElementById('rSaveBtn').onclick = function(){
     var name = document.getElementById('rName').value.trim();
     if(!name){ toast('Enter a name'); return; }
     var typeLabel = getChipValue('rType', false);
-    if(!typeLabel){ toast('Pick a resource type'); return; }
+    if(!typeLabel){ toast('Pick a group'); return; }
     var statusLabel = getChipValue('rActive', false);
     if(!statusLabel){ toast('Pick a status'); return; }
-    var typeKey = RESOURCE_TYPES.find(function(t){return t.label===typeLabel;}).key;
-    var active = statusLabel !== 'Inactive';
+    var g = resGroups().find(function(x){return x.label===typeLabel;});
+    var active = statusLabel !== 'Inactive', share = getChipValue('rShare', false)==='Yes';
     var notes = document.getElementById('rNotes').value.trim();
-    if(r){ r.type=typeKey; r.name=name; r.notes=notes; r.active=active; r.updatedAt=nowIso(); }
-    else DB.resources.push({id:uid('RES'), type:typeKey, name:name, notes:notes, active:active, createdAt:nowIso()});
-    saveData(); closeSheet(); renderResources(); toast('Resource saved');
+    if(r){
+      if(r.type!==g.key){ // keep bookings consistent when an item moves to a group that books differently
+        var oldA = (RES_ALLOC.find(function(a){return a.key===(resGroup(r.type)||{}).alloc;})||RES_ALLOC[2]).field, newA = (RES_ALLOC.find(function(a){return a.key===g.alloc;})||RES_ALLOC[2]).field;
+        if(oldA!==newA) DB.bookings.forEach(function(b){
+          if((b[oldA]||[]).indexOf(r.id)>-1){ b[oldA] = b[oldA].filter(function(x){return x!==r.id;}); b[newA] = (b[newA]||[]).concat([r.id]); }
+        });
+      }
+      r.type=g.key; r.name=name; r.notes=notes; r.active=active; r.shareWithClient=share; r.updatedAt=nowIso();
+    }
+    else DB.resources.push({id:uid('RES'), type:g.key, name:name, notes:notes, active:active, shareWithClient:share, createdAt:nowIso()});
+    saveData(); closeSheet(); renderResources(); toast('Saved');
   };
 }
 function deleteResource(id){
   confirmModal({
-    title:'Delete this resource?', message:'Bookings that reference it will just show it as unassigned.',
+    title:'Delete this item?', message:'Bookings that use it will just show it as unassigned.',
     okText:'Delete', danger:true,
     onOk:function(){
       DB.resources = DB.resources.filter(function(r){return r.id!==id;});
@@ -3124,7 +3511,7 @@ function deleteResource(id){
         b.transportResourceIds = (b.transportResourceIds||[]).filter(function(x){return x!==id;});
         b.extraResourceIds = (b.extraResourceIds||[]).filter(function(x){return x!==id;});
       });
-      saveData(); renderResources(); toast('Resource deleted');
+      saveData(); renderResources(); toast('Deleted');
     }
   });
 }
@@ -3186,7 +3573,7 @@ function renderSearchResults(q){
   if(resMatches.length){
     html += '<div class="section-title">Resources ('+resMatches.length+')</div><div class="card" style="padding:6px 10px;margin-bottom:14px;">' +
       resMatches.map(function(r){
-        var typeLabel = (RESOURCE_TYPES.find(function(t){return t.key===r.type;})||{label:r.type}).label;
+        var typeLabel = resGroupLabel(r.type);
         return searchResultRow(r.name.slice(0,2).toUpperCase(), r.name, typeLabel+(r.notes?' · '+r.notes:''), 'cancelled', r.active?'':'inactive', "openResourceForm('"+r.id+"')");
       }).join('') + '</div>';
   }
@@ -3220,7 +3607,8 @@ function renderMore(){
     '<div class="section-title">Business</div>' +
     '<div class="card" style="margin-bottom:14px;">' +
       '<div class="field" style="margin-bottom:12px;"><label>Business name</label><input type="text" id="sBizName" value="'+esc(s.businessName)+'"></div>' +
-      '<div class="field" style="margin-bottom:0;"><label>Owner name</label><input type="text" id="sOwnerName" value="'+esc(s.ownerName)+'"></div>' +
+      '<div class="field" style="margin-bottom:12px;"><label>Owner name</label><input type="text" id="sOwnerName" value="'+esc(s.ownerName)+'"></div>' +
+      '<div class="field" style="margin-bottom:0;"><label>Business phone <span style="opacity:.6">(shown to clients)</span></label><input type="tel" id="sBizPhone" value="'+esc(s.businessPhone||'')+'" placeholder="e.g. 98400 12345"></div>' +
       '<button class="btn ghost sm" style="margin-top:12px;width:100%" onclick="saveBizSettings()">Save</button>' +
     '</div>' +
     '<div class="section-title">Capital investment (for payback tracking)</div>' +
@@ -3324,6 +3712,7 @@ renderers.more = renderMore;
 function saveBizSettings(){
   DB.settings.businessName = document.getElementById('sBizName').value.trim() || 'ReY Events';
   DB.settings.ownerName = document.getElementById('sOwnerName').value.trim();
+  DB.settings.businessPhone = document.getElementById('sBizPhone').value.trim();
   saveData(); renderHeaderTitle(); toast('Saved');
 }
 function saveCapitalSettings(){
@@ -3490,7 +3879,7 @@ function exportExcelBackup(){
     return {
       'ID': i.id, 'Created At': i.createdAt,
       'Inquiry Date': i.inquiryDate, 'Client ID': i.clientId||'', 'Client Name': i.name, 'Phone': String(i.phone||''), 'Alternate Phone': String(i.altPhone||''),
-      'Email': i.email||'', 'Location': i.location, 'Event Type': i.eventType, 'Event Date': i.eventDate, 'Event Time': i.eventTime||'',
+      'Email': i.email||'', 'Location': i.location, 'Event Type': i.eventType, 'Event Date': i.eventDate, 'Event Start': i.eventSlot||'', 'Event Time': i.eventTime||'',
       'Channel': i.channel, 'Inquiry Type': i.inquiryType, 'Status': i.status, 'Notes': i.notes||'',
       'Party Hall': i.partyHall||'', 'Area': i.area||'',
       'Lost Reason': i.status==='lost' ? lostReasonLabel(i.lostReason) : '',
@@ -3520,7 +3909,7 @@ function exportExcelBackup(){
       'Extra Resource IDs': (b.extraResourceIds||[]).join(','),
       'Extra Resources': (b.extraResourceIds||[]).map(resourceName).filter(Boolean).join(', '),
       'Status': b.status, 'Added to Calendar': b.calendarAdded ? 'Yes' : 'No', 'Notes': b.notes||'',
-      'Start Time': b.startTime||'', 'End Time': b.endTime||'', 'Expenses': bookingCosts(b), 'Profit': bookingRevenue(b) - bookingCosts(b),
+      'Event Start': b.startSlot||'', 'Start Time': b.startTime||'', 'Expenses': bookingCosts(b), 'Profit': bookingRevenue(b) - bookingCosts(b),
       'Party Hall': b.partyHall||'', 'Area': b.area||'', 'Discount': discountTotal(b), 'Client Pays': bookingNet(b),
       'Booked': hasPayment(b) ? 'Yes' : 'No (quote)', 'Custom Allocation': JSON.stringify(b.allocCustom||{})
     };
@@ -3543,7 +3932,7 @@ function exportExcelBackup(){
       'Event': b ? (b.name+' — '+b.eventType+' ('+b.eventDate+')') : 'General', 'Notes': e.note||''};
   });
   var resourceRows = DB.resources.map(function(r){
-    return { 'ID': r.id, 'Created At': r.createdAt, 'Type': r.type, 'Name': r.name, 'Notes': r.notes||'', 'Active': r.active ? 'Yes' : 'No'};
+    return { 'ID': r.id, 'Created At': r.createdAt, 'Type': r.type, 'Group': resGroupLabel(r.type), 'Name': r.name, 'Notes': r.notes||'', 'Active': r.active ? 'Yes' : 'No', 'Share With Client': r.shareWithClient ? 'Yes' : 'No'};
   });
 
   var health = computeHealth();
@@ -3594,7 +3983,9 @@ function exportExcelBackup(){
     ['transportAcquiredYear', Number(s.transportAcquiredYear)||''],
     ['transportAlreadyRecovered', Number(s.transportAlreadyRecovered)||0],
     ['expenseTypes', JSON.stringify(s.expenseTypes||[])],
-    ['calendar', JSON.stringify(s.calendar||{})]
+    ['calendar', JSON.stringify(s.calendar||{})],
+    ['businessPhone', s.businessPhone||''],
+    ['resourceGroups', JSON.stringify(resGroups())]
   ];
   var allocRows = [['eventType','equip','transport']].concat(
     Object.keys(s.eventTypeAlloc).map(function(et){
@@ -3724,14 +4115,14 @@ function restoreFromExcelFile(file){
 
       var resources = resRows.map(function(r){
         return {id:String(r['ID']), createdAt:r['Created At']||nowIso(), type:r['Type']||'other', name:r['Name']||'',
-          notes:r['Notes']||'', active: r['Active']!=='No'};
+          notes:r['Notes']||'', active: r['Active']!=='No', shareWithClient: r['Share With Client']==='Yes'};
       });
 
       var inquiries = inqRows.map(function(r){
         return {
           id:String(r['ID']), createdAt:r['Created At']||nowIso(), inquiryDate:r['Inquiry Date']||todayStr(),
           name:r['Client Name']||'', phone:String(r['Phone']||''), altPhone:String(r['Alternate Phone']||''),
-          email:r['Email']||'', location:r['Location']||'', eventType:r['Event Type']||'', eventDate:r['Event Date']||'', eventTime:String(r['Event Time']||''),
+          email:r['Email']||'', location:r['Location']||'', eventType:r['Event Type']||'', eventDate:r['Event Date']||'', eventSlot:String(r['Event Start']||''), eventTime:String(r['Event Time']||''),
           channel:r['Channel']||'', inquiryType:r['Inquiry Type']||'New Client', status:r['Status']||'open', notes:r['Notes']||'',
           partyHall:r['Party Hall']||'', area:r['Area']||'',
           clientId:String(r['Client ID']||''), referredByClientId:String(r['Referred By Client ID']||''), referredByName:String(r['Referred By']||''),
@@ -3761,7 +4152,7 @@ function restoreFromExcelFile(file){
           allocCustom: (function(){ try{ return r['Custom Allocation'] ? JSON.parse(r['Custom Allocation']) : {}; }catch(e){ return {}; } })(),
           extraResourceIds: r['Extra Resource IDs'] ? String(r['Extra Resource IDs']).split(',').map(function(x){return x.trim();}).filter(Boolean) : [],
           status:r['Status']||'confirmed', calendarAdded: r['Added to Calendar']==='Yes', notes:r['Notes']||'', payments:[],
-          startTime:String(r['Start Time']||''), endTime:String(r['End Time']||'')
+          startSlot:String(r['Event Start']||''), startTime:String(r['Start Time']||''), endTime:''
         };
       });
       payRows.forEach(function(r){
@@ -3794,7 +4185,9 @@ function restoreFromExcelFile(file){
           eventTypeAlloc: Object.keys(eventTypeAlloc).length ? eventTypeAlloc : JSON.parse(JSON.stringify(DEFAULT_ALLOC)),
           notifPermAsked: false,
           expenseTypes: jsonSetting('expenseTypes', DEFAULT_EXPENSE_TYPES.slice()),
-          calendar: jsonSetting('calendar', DB.settings.calendar)
+          calendar: jsonSetting('calendar', DB.settings.calendar),
+          businessPhone: settingsMap.businessPhone || '',
+          resourceGroups: jsonSetting('resourceGroups', RESOURCE_TYPES.map(function(t){ return {key:t.key, label:t.label, alloc:t.alloc}; }))
         }
       };
 
@@ -4263,6 +4656,7 @@ window.openExpenseForm = openExpenseForm; window.openExpenseTypes = openExpenseT
 window.openSpendSummary = openSpendSummary; window.openEventSpend = openEventSpend;
 window.openDiscountForm = openDiscountForm; window.refreshNow = refreshNow; window.toggleMenu = toggleMenu; window.closeDrawers = closeDrawers;
 window.openQuickActions = openQuickActions; window.openAllUsersBackup = openAllUsersBackup; window.downloadAllUsersBackup = downloadAllUsersBackup; window.reopenInquiry = reopenInquiry;
+window.openClientConfirmation = openClientConfirmation; window.openTeaserPoster = openTeaserPoster; window.openResGroupForm = openResGroupForm;
 
 document.addEventListener('DOMContentLoaded', init);
 if(document.readyState==='complete' || document.readyState==='interactive') setTimeout(init, 0);
