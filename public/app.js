@@ -184,7 +184,12 @@ var CLIENT_IDS_ADDED = false;
    saved; a repeat client is linked to an existing ID picked from a list ranked by how closely the name
    (and phone) matches. Bookings carry their inquiry's ID. Records saved before IDs existed are given
    one on load: same phone number = same client, otherwise the same full name with no conflicting phone. */
-function normPhone(p){ var d = String(p||'').replace(/\D/g,''); return d.length>=10 ? d.slice(-10) : ''; }
+// Last 10 digits; placeholder numbers (1111111111, 0000000000, 1234567890 …) count as no phone.
+function normPhone(p){
+  var d = String(p||'').replace(/\D/g,''); if(d.length<10) return '';
+  d = d.slice(-10);
+  return (/^(\d)\1+$/.test(d) || d==='1234567890' || d==='0123456789' || d==='9876543210') ? '' : d;
+}
 function normName(n){ return String(n||'').toLowerCase().replace(/[^a-z0-9\u0B80-\u0BFF]+/g,' ').replace(/\s+/g,' ').trim(); }
 function clientIdNum(id){ var m = /^CL-(\d+)$/.exec(String(id||'')); return m ? Number(m[1]) : 0; }
 function fmtClientId(n){ return 'CL-' + ('000'+n).slice(-4); }
