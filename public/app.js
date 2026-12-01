@@ -3125,48 +3125,61 @@ function longDate(d){ if(!d) return '—'; var dt = new Date(d+'T00:00:00'); ret
 function sharedResources(b){
   var by = {};
   allocatedResources(b).filter(function(r){ return r.shareWithClient; }).forEach(function(r){
-    var g = resGroupLabel(r.type); (by[g] = by[g] || []).push(r.name);
+    var g = resGroupLabel(r.type); (by[g] = by[g] || []).push({id:r.id, name:r.name});
   });
   return resGroups().map(function(g){ return {group:g.label, items:by[g.label]||[]}; }).filter(function(x){ return x.items.length; });
 }
 function clientPayments(b){
-  return (b.payments||[]).slice().sort(function(x,y){ return (x.date||'').localeCompare(y.date||''); }).map(function(p){
-    return {date:p.date, amount:Number(p.amount)||0, method:p.method||'', advance: !!(p.isAdvance || p.note==='Advance payment')};
+  return (b.payments||[]).slice().sort(function(x,y){ return (x.date||'').localeCompare(y.date||''); }).map(function(p, i){
+    return {key:'pay:'+(p.id||i), date:p.date, amount:Number(p.amount)||0, method:p.method||'', advance: !!(p.isAdvance || p.note==='Advance payment')};
   });
 }
-function clientMessage(b){
-  var biz = DB.settings.businessName || 'ReY Events', ph = DB.settings.businessPhone || '';
-  var res = sharedResources(b), pays = clientPayments(b), disc = discountTotal(b);
-  var L = ['*'+biz+' – Booking confirmation*', '', 'Dear '+(b.name||'customer')+',', 'Thank you for booking with us. Here are your event details:', '',
-    '*Event:* '+(b.eventType||'—'), '*Date:* '+longDate(b.eventDate)];
-  if(slotText(b.startSlot,b.startTime)) L.push('*Start:* '+slotText(b.startSlot,b.startTime));
-  if(b.partyHall) L.push('*Venue:* '+b.partyHall);
+// Everything the confirmation can show, in order. `hid` = keys the user removed from the card.
+function clientParts(b, hid){
+  hid = hid || {};
+  var on = function(k){ return !hid[k]; };
   var place = [b.location, b.area].filter(function(x){ return x && String(x).trim(); }).join(', ');
-  if(place) L.push('*Location:* '+place);
-  if(res.length){ L.push('', '*Booked for you*'); res.forEach(function(r){ L.push('• '+r.group+': '+r.items.join(', ')); }); }
-  L.push('', '*Payments*');
-  if(pays.length) pays.forEach(function(p){ L.push('• '+fmtDate(p.date)+' – '+fmtMoney(p.amount)+(p.advance?' (advance)':'')+(p.method?' via '+p.method:'')); });
-  else L.push('• No payment received yet');
-  L.push('Total: '+fmtMoney(bookingNet(b))+(disc?' (after '+fmtMoney(disc)+' discount)':''), 'Paid: '+fmtMoney(paidSoFarAll(b)), 'Balance: '+fmtMoney(balanceDue(b)));
-  L.push('', ph ? 'For any questions, call '+ph+'.' : 'Reply to this message for any questions.', '– '+biz);
+  var rows = [['row:event','Event',b.eventType||'—'], ['row:date','Date',longDate(b.eventDate)], ['row:start','Start',slotText(b.startSlot,b.startTime)],
+    ['row:venue','Venue',b.partyHall||''], ['row:location','Location',place]].filter(function(r){ return r[2] && on(r[0]); });
+  var res = sharedResources(b).map(function(g){ return {group:g.group, items:g.items.filter(function(it){ return on('res:'+it.id); })}; }).filter(function(g){ return g.items.length; });
+  var pays = clientPayments(b).filter(function(p){ return on(p.key); });
+  var net = bookingNet(b), disc = discountTotal(b);
+  var sums = [['sum:total','Total'+(disc?' (after '+fmtMoney(disc)+' discount)':''),fmtMoney(net)], ['sum:paid','Paid',fmtMoney(paidSoFarAll(b))], ['sum:balance','Balance',fmtMoney(balanceDue(b))]].filter(function(r){ return on(r[0]); });
+  return {rows:rows, res:res, pays:pays, showPays: on('sec:payments'), noPays: !clientPayments(b).length, sums:sums, bar: on('sum:bar'), foot: on('foot'), net:net};
+}
+function clientMessage(b, hid){
+  var biz = DB.settings.businessName || 'ReY Events', ph = DB.settings.businessPhone || '', P = clientParts(b, hid);
+  var L = ['*'+biz+' – Booking confirmation*', '', 'Dear '+(b.name||'customer')+',', 'Thank you for booking with us. Here are your event details:', ''];
+  P.rows.forEach(function(r){ L.push('*'+r[1]+':* '+r[2]); });
+  if(P.res.length){ L.push('', '*Booked for you*'); P.res.forEach(function(r){ L.push('• '+r.group+': '+r.items.map(function(it){ return it.name; }).join(', ')); }); }
+  if(P.showPays && (P.pays.length || P.sums.length || P.noPays)){
+    L.push('', '*Payments*');
+    if(P.pays.length) P.pays.forEach(function(p){ L.push('• '+fmtDate(p.date)+' – '+fmtMoney(p.amount)+(p.advance?' (advance)':'')+(p.method?' via '+p.method:'')); });
+    else if(P.noPays) L.push('• No payment received yet');
+    P.sums.forEach(function(r){ L.push(r[1]+': '+r[2]); });
+  }
+  if(P.foot) L.push('', ph ? 'For any questions, call '+ph+'.' : 'Reply to this message for any questions.');
+  L.push('– '+biz);
   return L.join('\n');
 }
-function clientCardHtml(b){
-  var biz = DB.settings.businessName || 'ReY Events', ph = DB.settings.businessPhone || '';
-  var res = sharedResources(b), pays = clientPayments(b), net = bookingNet(b), paidAmt = paidSoFarAll(b), disc = discountTotal(b);
-  var place = [b.location, b.area].filter(function(x){ return x && String(x).trim(); }).join(', ');
-  function row(k, v){ return v ? '<div class="cc-row"><span>'+k+'</span><b>'+esc(v)+'</b></div>' : ''; }
-  return '<div class="cconf" id="clientCard">' +
+function clientCardHtml(b, hid, editing){
+  var biz = DB.settings.businessName || 'ReY Events', ph = DB.settings.businessPhone || '', P = clientParts(b, hid);
+  var x = function(k, label){ return editing ? '<button class="cc-x" data-hide="'+k+'" aria-label="Remove '+esc(label)+'">✕</button>' : ''; };
+  var paid = paidSoFarAll(b);
+  return '<div class="cconf'+(editing?' editing':'')+'" id="clientCard">' +
     '<div class="cc-top"><div class="cc-biz">'+esc(biz)+'</div><div class="cc-title">Booking confirmed</div><div class="cc-for">for '+esc(b.name||'')+'</div></div>' +
     '<div class="cc-body">' +
-      row('Event', b.eventType) + row('Date', longDate(b.eventDate)) + row('Start', slotText(b.startSlot,b.startTime)) + row('Venue', b.partyHall) + row('Location', place) +
-      (res.length ? '<div class="cc-h">Booked for you</div>' + res.map(function(r){ return '<div class="cc-res"><span>'+esc(r.group)+'</span><div>'+r.items.map(function(n){ return '<i>'+esc(n)+'</i>'; }).join('')+'</div></div>'; }).join('') : '') +
-      '<div class="cc-h">Payments</div>' +
-      '<div class="cc-tl">' + (pays.length ? pays.map(function(p){ return '<div class="cc-tli"><span class="cc-dot"></span><div><b>'+fmtMoney(p.amount)+'</b>'+(p.advance?' · advance':'')+'<small>'+fmtDate(p.date)+(p.method?' · '+esc(p.method):'')+'</small></div></div>'; }).join('') : '<div class="cc-tli"><span class="cc-dot off"></span><div>No payment received yet</div></div>') + '</div>' +
-      '<div class="cc-sum"><div><span>Total'+(disc?' (after '+fmtMoney(disc)+' discount)':'')+'</span><b>'+fmtMoney(net)+'</b></div><div><span>Paid</span><b>'+fmtMoney(paidAmt)+'</b></div><div class="cc-bal"><span>Balance</span><b>'+fmtMoney(balanceDue(b))+'</b></div>' +
-        '<div class="cc-bar"><i style="width:'+(net ? Math.min(100, 100*paidAmt/net) : 0)+'%"></i></div></div>' +
+      P.rows.map(function(r){ return '<div class="cc-row"><span>'+r[1]+'</span><b>'+esc(r[2])+'</b>'+x(r[0], r[1])+'</div>'; }).join('') +
+      (P.res.length ? '<div class="cc-h">Booked for you</div>' + P.res.map(function(g){ return '<div class="cc-res"><span>'+esc(g.group)+'</span><div>'+
+        g.items.map(function(it){ return '<i>'+esc(it.name)+(editing ? '<button class="cc-x in" data-hide="res:'+it.id+'" aria-label="Remove '+esc(it.name)+'">✕</button>' : '')+'</i>'; }).join('')+'</div></div>'; }).join('') : '') +
+      (P.showPays ? '<div class="cc-h">Payments'+x('sec:payments','the payments section')+'</div>' +
+        '<div class="cc-tl">' + (P.pays.length ? P.pays.map(function(p){ return '<div class="cc-tli"><span class="cc-dot"></span><div><b>'+fmtMoney(p.amount)+'</b>'+(p.advance?' · advance':'')+'<small>'+fmtDate(p.date)+(p.method?' · '+esc(p.method):'')+'</small></div>'+x(p.key,'this payment')+'</div>'; }).join('')
+          : (P.noPays ? '<div class="cc-tli"><span class="cc-dot off"></span><div>No payment received yet</div></div>' : '')) + '</div>' +
+        ((P.sums.length || P.bar) ? '<div class="cc-sum">' + P.sums.map(function(r){ return '<div'+(r[0]==='sum:balance'?' class="cc-bal"':'')+'><span>'+r[1]+'</span><b>'+r[2]+'</b>'+x(r[0], r[1])+'</div>'; }).join('') +
+          (P.bar ? '<div class="cc-barrow"><div class="cc-bar"><i style="width:'+(P.net ? Math.min(100, 100*paid/P.net) : 0)+'%"></i></div>'+x('sum:bar','the progress bar')+'</div>' : '') + '</div>' : '')
+      : '') +
     '</div>' +
-    '<div class="cc-foot">Thank you for choosing '+esc(biz)+(ph ? ' · '+esc(ph) : '')+'</div>' +
+    (P.foot ? '<div class="cc-foot">Thank you for choosing '+esc(biz)+(ph ? ' · '+esc(ph) : '')+x('foot','the footer')+'</div>' : '') +
   '</div>';
 }
 function waNumber(p){ var d = String(p||'').replace(/\D/g,''); if(d.length===10) d = '91'+d; if(d.length===11 && d[0]==='0') d = '91'+d.slice(1); return d.length>=11 ? d : ''; }
@@ -3176,29 +3189,44 @@ function copyText(t){
 }
 function openClientConfirmation(id){
   var b = DB.bookings.find(function(x){ return x.id===id; }); if(!b) return;
-  var msg = clientMessage(b), wa = waNumber(b.phone), noRes = !sharedResources(b).length;
+  var hid = {}, editing = false, textTouched = false, wa = waNumber(b.phone), noRes = !sharedResources(b).length;
   var body =
     '<div class="seg2" role="tablist"><button class="on" id="ccTabCard" role="tab">Snapshot</button><button id="ccTabText" role="tab">Message</button></div>' +
-    '<div id="ccCardWrap">'+clientCardHtml(b)+'<div class="hint" style="margin-top:10px;">Take a screenshot of the card and send it to the client.</div></div>' +
-    '<div id="ccTextWrap" style="display:none;"><textarea id="ccText" rows="16" style="font-size:13px;line-height:1.45;">'+esc(msg)+'</textarea>' +
-      '<div class="hint">You can edit the text before copying. *Stars* show as bold in WhatsApp.</div></div>' +
+    '<div id="ccCardWrap"><div class="cc-tools"><button class="btn ghost sm" id="ccEdit">Edit card</button><button class="btn ghost sm" id="ccReset" style="display:none;">Show all</button></div>' +
+      '<div id="ccCardHost"></div><div class="hint" id="ccHint" style="margin-top:10px;">Take a screenshot of the card and send it to the client. Tap <b>Edit card</b> to remove anything you don’t want on it.</div></div>' +
+    '<div id="ccTextWrap" style="display:none;"><textarea id="ccText" rows="16" style="font-size:13px;line-height:1.45;"></textarea>' +
+      '<div class="hint">Lines removed from the card are left out here too. You can still edit the text before copying. *Stars* show as bold in WhatsApp.</div></div>' +
     (noRes ? '<div class="hint" style="margin-top:8px;">No items on this booking are marked “share with client”. Mark them under Resources to list them here.</div>' : '');
   var foot = '<button class="btn ghost" id="ccCopy">Copy message</button>' +
-    (wa ? '<a class="btn primary" id="ccWa" target="_blank" rel="noopener" href="#">WhatsApp '+esc(b.name.split(' ')[0]||'client')+'</a>' : '') +
+    (wa ? '<a class="btn primary" id="ccWa" target="_blank" rel="noopener" href="#">WhatsApp '+esc(String(b.name||'').split(' ')[0]||'client')+'</a>' : '') +
     (navigator.share ? '<button class="btn ghost" id="ccShare">Share…</button>' : '');
   openSheet('Confirmation for client', body, foot);
-  function cur(){ return document.getElementById('ccText').value; }
+  var host = document.getElementById('ccCardHost'), ta = document.getElementById('ccText');
+  function render(){
+    host.innerHTML = clientCardHtml(b, hid, editing);
+    if(!textTouched) ta.value = clientMessage(b, hid);
+    var n = Object.keys(hid).length;
+    document.getElementById('ccEdit').textContent = editing ? 'Done' : 'Edit card';
+    document.getElementById('ccReset').style.display = n ? '' : 'none';
+    document.getElementById('ccReset').textContent = 'Show all ('+n+' hidden)';
+    document.getElementById('ccHint').innerHTML = editing ? 'Tap ✕ to remove a line. Tap <b>Done</b> before taking the screenshot.' : 'Take a screenshot of the card and send it to the client. Tap <b>Edit card</b> to remove anything you don’t want on it.';
+  }
+  host.onclick = function(e){ var t = e.target.closest('[data-hide]'); if(!t) return; hid[t.getAttribute('data-hide')] = true; render(); };
+  document.getElementById('ccEdit').onclick = function(){ editing = !editing; render(); };
+  document.getElementById('ccReset').onclick = function(){ hid = {}; render(); };
+  ta.oninput = function(){ textTouched = true; };
   function tab(card){
     document.getElementById('ccTabCard').classList.toggle('on', card); document.getElementById('ccTabText').classList.toggle('on', !card);
     document.getElementById('ccCardWrap').style.display = card ? '' : 'none'; document.getElementById('ccTextWrap').style.display = card ? 'none' : '';
   }
   document.getElementById('ccTabCard').onclick = function(){ tab(true); };
   document.getElementById('ccTabText').onclick = function(){ tab(false); };
-  document.getElementById('ccCopy').onclick = function(){ copyText(cur()).then(function(){ toast('Message copied'); }, function(){ tab(false); toast('Select the text and copy it'); }); };
+  document.getElementById('ccCopy').onclick = function(){ copyText(ta.value).then(function(){ toast('Message copied'); }, function(){ tab(false); toast('Select the text and copy it'); }); };
   var waBtn = document.getElementById('ccWa');
-  if(waBtn) waBtn.onclick = function(){ waBtn.href = 'https://wa.me/'+wa+'?text='+encodeURIComponent(cur()); };
+  if(waBtn) waBtn.onclick = function(){ waBtn.href = 'https://wa.me/'+wa+'?text='+encodeURIComponent(ta.value); };
   var sh = document.getElementById('ccShare');
-  if(sh) sh.onclick = function(){ navigator.share({text: cur()}).catch(function(){}); };
+  if(sh) sh.onclick = function(){ navigator.share({text: ta.value}).catch(function(){}); };
+  render();
 }
 
 /* ---- Teaser poster: a party background drawn on a canvas, with the event details on top. ---- */
@@ -3265,7 +3293,10 @@ function drawPosterBg(ctx, W, H, th, rnd){
     }
     ctx.globalAlpha = 1;
   }
-  drawCrowd(ctx, W, H, th, rnd);
+  var style = rnd();
+  if(style < 0.45) drawCrowd(ctx, W, H, th, rnd);
+  else if(style < 0.75) drawDancers(ctx, W, H, th, rnd);
+  else drawDjBooth(ctx, W, H, th, rnd);
 }
 // Silhouettes of a dancing crowd along the bottom: rows from the back (small, lighter) to the front.
 function drawCrowd(ctx, W, H, th, rnd){
@@ -3304,6 +3335,84 @@ function drawCrowd(ctx, W, H, th, rnd){
   var fade = ctx.createLinearGradient(0, H*0.72, 0, H); fade.addColorStop(0, 'rgba(0,0,0,0)'); fade.addColorStop(1, 'rgba(0,0,0,.55)');
   ctx.fillStyle = fade; ctx.fillRect(0, H*0.72, W, H*0.28);
 }
+// Full-body dancers in different poses on a lit floor.
+function drawDancers(ctx, W, H, th, rnd){
+  var floorY = H*0.97;
+  var glow = ctx.createRadialGradient(W/2, floorY, 10, W/2, floorY, W*0.7);
+  glow.addColorStop(0, th.beams[0]+'55'); glow.addColorStop(1, th.beams[0]+'00');
+  ctx.fillStyle = glow; ctx.fillRect(0, H*0.6, W, H*0.4);
+  var n = 5 + Math.floor(rnd()*3), slots = [];
+  for(var i=0;i<n;i++) slots.push((i+0.5)/n*W + (rnd()-0.5)*60);
+  slots.forEach(function(x, i){
+    var sc = 0.85 + rnd()*0.45, back = i%2===0 ? 0 : 1;
+    dancer(ctx, x, floorY - back*26, sc*(back?0.86:1), th.crowd, rnd, back ? 0.8 : 1);
+  });
+  var fade = ctx.createLinearGradient(0, H*0.85, 0, H); fade.addColorStop(0, 'rgba(0,0,0,0)'); fade.addColorStop(1, 'rgba(0,0,0,.5)');
+  ctx.fillStyle = fade; ctx.fillRect(0, H*0.85, W, H*0.15);
+}
+function dancer(ctx, x, footY, sc, col, rnd, alpha){
+  ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = col; ctx.strokeStyle = col; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  var hip = {x:x, y:footY - 150*sc}, neck = {x:x + (rnd()-0.5)*24*sc, y:hip.y - 120*sc};
+  // torso
+  ctx.lineWidth = 46*sc; ctx.beginPath(); ctx.moveTo(hip.x, hip.y); ctx.lineTo(neck.x, neck.y + 18*sc); ctx.stroke();
+  // head
+  ctx.beginPath(); ctx.ellipse(neck.x + (rnd()-0.5)*10*sc, neck.y - 26*sc, 22*sc, 26*sc, 0, 0, Math.PI*2); ctx.fill();
+  // legs
+  ctx.lineWidth = 22*sc;
+  var lk = {x:hip.x - (14 + rnd()*30)*sc, y:hip.y + 75*sc}, rk = {x:hip.x + (14 + rnd()*30)*sc, y:hip.y + 70*sc - rnd()*40*sc};
+  ctx.beginPath(); ctx.moveTo(hip.x-8*sc, hip.y); ctx.lineTo(lk.x, lk.y); ctx.lineTo(lk.x - rnd()*25*sc, footY); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(hip.x+8*sc, hip.y); ctx.lineTo(rk.x, rk.y); ctx.lineTo(rk.x + rnd()*35*sc, footY - (rnd()<0.3 ? 40*sc : 0)); ctx.stroke();
+  // arms: up, out or bent
+  ctx.lineWidth = 16*sc;
+  [-1, 1].forEach(function(sd){
+    var sh = {x:neck.x + sd*20*sc, y:neck.y + 16*sc}, pose = rnd(), el, hd;
+    if(pose < 0.5){ el = {x:sh.x + sd*(30+rnd()*20)*sc, y:sh.y - (40+rnd()*25)*sc}; hd = {x:el.x + sd*(rnd()*20-5)*sc, y:el.y - (55+rnd()*20)*sc}; }
+    else if(pose < 0.8){ el = {x:sh.x + sd*55*sc, y:sh.y + 10*sc}; hd = {x:el.x + sd*55*sc, y:el.y - (rnd()*50)*sc}; }
+    else { el = {x:sh.x + sd*35*sc, y:sh.y + 45*sc}; hd = {x:sh.x + sd*5*sc, y:sh.y + 20*sc}; }
+    ctx.beginPath(); ctx.moveTo(sh.x, sh.y); ctx.lineTo(el.x, el.y); ctx.lineTo(hd.x, hd.y); ctx.stroke();
+  });
+  ctx.restore();
+}
+// A DJ behind the deck, with the front of the crowd below.
+function drawDjBooth(ctx, W, H, th, rnd){
+  var cx = W/2, topY = H*0.875;
+  var halo = ctx.createRadialGradient(cx, topY - 60, 10, cx, topY - 60, 360);
+  halo.addColorStop(0, th.beams[0]+'88'); halo.addColorStop(1, th.beams[0]+'00');
+  ctx.fillStyle = halo; ctx.fillRect(0, topY - 420, W, 600);
+  ctx.fillStyle = th.crowd; ctx.strokeStyle = th.crowd; ctx.lineCap = 'round';
+  // DJ: head with headphones, shoulders, one hand up
+  ctx.beginPath(); ctx.ellipse(cx, topY - 150, 34, 40, 0, 0, Math.PI*2); ctx.fill();
+  ctx.lineWidth = 10; ctx.beginPath(); ctx.arc(cx, topY - 152, 44, Math.PI*1.05, Math.PI*1.95); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(cx - 42, topY - 146, 12, 18, 0, 0, Math.PI*2); ctx.ellipse(cx + 42, topY - 146, 12, 18, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(cx, topY - 30, 95, 95, 0, Math.PI, 0); ctx.fill(); ctx.fillRect(cx - 95, topY - 32, 190, 40);
+  ctx.lineWidth = 22; ctx.beginPath(); ctx.moveTo(cx + 70, topY - 70); ctx.quadraticCurveTo(cx + 140, topY - 150, cx + 120, topY - 250); ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx + 120, topY - 255, 14, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(cx - 70, topY - 40); ctx.lineTo(cx - 120, topY + 5); ctx.stroke();
+  // deck with glowing edge and two platters
+  ctx.fillStyle = th.crowd; ctx.beginPath(); ctx.moveTo(cx - 300, topY); ctx.lineTo(cx + 300, topY); ctx.lineTo(cx + 340, topY + 120); ctx.lineTo(cx - 340, topY + 120); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = th.accent; ctx.lineWidth = 4; ctx.globalAlpha = 0.9; ctx.beginPath(); ctx.moveTo(cx - 300, topY); ctx.lineTo(cx + 300, topY); ctx.stroke();
+  ctx.globalAlpha = 0.6; ctx.lineWidth = 3; [-180, 180].forEach(function(dx){ ctx.beginPath(); ctx.ellipse(cx + dx, topY + 14, 70, 12, 0, 0, Math.PI*2); ctx.stroke(); });
+  ctx.globalAlpha = 1;
+  // front of the crowd: heads and raised hands
+  ctx.fillStyle = th.crowd; ctx.strokeStyle = th.crowd;
+  var x = -20;
+  while(x < W + 40){
+    var sc = 0.9 + rnd()*0.35, hy = H - 60*sc + (rnd()-0.5)*20;
+    ctx.beginPath(); ctx.ellipse(x, hy, 30*sc, 36*sc, 0, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x, hy + 90*sc, 70*sc, 70*sc, 0, Math.PI, 0); ctx.fill();
+    if(rnd() < 0.5){ var sd = rnd()<0.5?-1:1; ctx.lineWidth = 18*sc;
+      ctx.beginPath(); ctx.moveTo(x + sd*40*sc, hy + 40*sc); ctx.lineTo(x + sd*(55+rnd()*30)*sc, hy - (90+rnd()*60)*sc); ctx.stroke(); }
+    x += (80 + rnd()*40);
+  }
+}
+// The user's own photo, cropped to fill the poster and darkened top and bottom so the text reads.
+function drawPhotoBg(ctx, W, H, img){
+  var r = Math.max(W/img.width, H/img.height), w = img.width*r, h = img.height*r;
+  ctx.drawImage(img, (W-w)/2, (H-h)/2, w, h);
+  var g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, 'rgba(0,0,0,.62)'); g.addColorStop(0.42, 'rgba(0,0,0,.32)'); g.addColorStop(0.7, 'rgba(0,0,0,.35)'); g.addColorStop(1, 'rgba(0,0,0,.72)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
 function fitFont(ctx, text, weight, family, maxW, start, min){
   var sz = start;
   do { ctx.font = weight+' '+sz+'px '+family; if(ctx.measureText(text).width <= maxW) break; sz -= 4; } while(sz > min);
@@ -3314,10 +3423,10 @@ function wrapLines(ctx, text, maxW){
   words.forEach(function(w){ var t = cur ? cur+' '+w : w; if(ctx.measureText(t).width > maxW && cur){ lines.push(cur); cur = w; } else cur = t; });
   if(cur) lines.push(cur); return lines;
 }
-function drawPoster(canvas, b, themeIdx, seed){
+function drawPoster(canvas, b, themeIdx, seed, photo){
   var W = 1080, H = 1350, ctx = canvas.getContext('2d'); canvas.width = W; canvas.height = H;
   var th = POSTER_THEMES[themeIdx % POSTER_THEMES.length], rnd = rngFrom(seed);
-  drawPosterBg(ctx, W, H, th, rnd);
+  if(photo) drawPhotoBg(ctx, W, H, photo); else drawPosterBg(ctx, W, H, th, rnd);
   // soft dark scrim behind the title so it stays readable on bright backgrounds
   var scrim = ctx.createLinearGradient(0, 0, 0, 470); scrim.addColorStop(0, 'rgba(0,0,0,.5)'); scrim.addColorStop(0.7, 'rgba(0,0,0,.28)'); scrim.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = scrim; ctx.fillRect(0, 0, W, 470);
@@ -3367,16 +3476,27 @@ function openTeaserPoster(id){
   var b = DB.bookings.find(function(x){ return x.id===id; }); if(!b) return;
   var state = {theme: Math.floor(Math.random()*POSTER_THEMES.length), seed: Math.floor(Math.random()*1e9)+1};
   var body = '<canvas id="posterCanvas" class="poster-canvas" role="img" aria-label="Teaser poster for '+esc(b.name)+'"></canvas>' +
-    '<div class="hint" style="margin-top:10px;">Tap <b>New background</b> for a different look. Download it, share it, or take a screenshot to forward to the client.</div>';
-  var foot = '<button class="btn ghost" id="pNew">New background</button><button class="btn primary" id="pSave">Download</button>' +
+    '<input type="file" accept="image/*" id="pPhoto" hidden>' +
+    '<div class="btnrow" style="margin-top:12px;"><button class="btn ghost" id="pNew">New background</button><button class="btn ghost" id="pPick">Use a photo</button></div>' +
+    '<div class="hint" style="margin-top:10px;"><b>New background</b> draws a different party scene; <b>Use a photo</b> puts one from your gallery behind the text (it stays on this phone and isn\'t uploaded). Download it, share it, or take a screenshot to forward to the client.</div>';
+  var foot = '<button class="btn primary" id="pSave">Download</button>' +
     (navigator.share ? '<button class="btn ghost" id="pShare">Share…</button>' : '');
   openSheet('Teaser poster', body, foot);
   var cv = document.getElementById('posterCanvas');
-  function draw(){ drawPoster(cv, b, state.theme, state.seed); }
+  function draw(){ drawPoster(cv, b, state.theme, state.seed, state.photo); }
   var fontsReady = (document.fonts && document.fonts.load) ? Promise.all([document.fonts.load("800 60px 'Sora'"), document.fonts.load("700 30px 'Inter'"), document.fonts.load("600 30px 'Inter'")]).catch(function(){}) : Promise.resolve();
   draw(); fontsReady.then(draw);
   var fname = 'Teaser_'+String(b.name||'client').replace(/[^\w]+/g,'_')+'_'+(b.eventDate||'')+'.png';
-  document.getElementById('pNew').onclick = function(){ state.theme = (state.theme + 1 + Math.floor(Math.random()*(POSTER_THEMES.length-1))) % POSTER_THEMES.length; state.seed = Math.floor(Math.random()*1e9)+1; draw(); };
+  var picker = document.getElementById('pPhoto');
+  document.getElementById('pPick').onclick = function(){ picker.value = ''; picker.click(); };
+  picker.onchange = function(){
+    var f = picker.files && picker.files[0]; if(!f) return;
+    var url = URL.createObjectURL(f), img = new Image();
+    img.onload = function(){ state.photo = img; draw(); document.getElementById('pPick').textContent = 'Another photo'; };
+    img.onerror = function(){ toast('That file couldn\'t be opened as a picture'); };
+    img.src = url;
+  };
+  document.getElementById('pNew').onclick = function(){ state.photo = null; document.getElementById('pPick').textContent = 'Use a photo'; state.theme = (state.theme + 1 + Math.floor(Math.random()*(POSTER_THEMES.length-1))) % POSTER_THEMES.length; state.seed = Math.floor(Math.random()*1e9)+1; draw(); };
   document.getElementById('pSave').onclick = function(){
     cv.toBlob(function(blob){ var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fname; document.body.appendChild(a); a.click();
       setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1500); toast('Poster downloaded'); }, 'image/png');
