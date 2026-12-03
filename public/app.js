@@ -1146,7 +1146,7 @@ function setAppearance(patch){
 
 function fabAction(){ if(currentTab==='expenses') openExpenseForm(); else openInquiryForm(); }
 function openSheet(title, bodyHtml, footHtml){
-  closeDrawers();
+  closeDrawers(); if(typeof svStop==='function') svStop();
   document.getElementById('sheetTitle').textContent = title;
   document.getElementById('sheetBody').innerHTML = bodyHtml;
   var foot = document.getElementById('sheetFoot');
@@ -1154,7 +1154,8 @@ function openSheet(title, bodyHtml, footHtml){
   document.getElementById('sheetHeadExtra').innerHTML = '';
   document.getElementById('sheetRoot').hidden = false;
 }
-function closeSheet(){ document.getElementById('sheetRoot').hidden = true; }
+function closeSheet(){
+  if(typeof svStop==='function') svStop(); document.getElementById('sheetRoot').hidden = true; }
 function setSheetHeadExtra(html){ document.getElementById('sheetHeadExtra').innerHTML = html; }
 
 /* ================================ CHIP HELPER ================================ */
@@ -3498,17 +3499,77 @@ function drawPoster(canvas, b, themeIdx, seed, photo){
   var biz = DB.settings.businessName || 'ReY Events', bph = DB.settings.businessPhone || '';
   ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 14;
   ctx.fillStyle = '#ffffff'; ctx.font = '700 34px '+SORA; ctx.fillText(biz, W/2, H-78);
-  var cts = bizContacts(), pick = function(l){ var c = cts.find(function(x){ return x.label.indexOf(l)===0; }); return c ? c.value : ''; };
-  var line = [pick('Phone') || pick('WhatsApp'), pick('Instagram')].filter(Boolean).join('  ·  ') || 'Sound · Lights · DJ';
-  ctx.font = '500 26px '+INTER; ctx.fillStyle = 'rgba(255,255,255,.88)'; ctx.fillText(line, W/2, H-38);
+  drawPosterContacts(ctx, W, H-38, INTER);
   ctx.shadowBlur = 0;
 }
-function openTeaserPoster(id){
+
+/* ---- Poster footer: each contact with its icon in front (WhatsApp / phone / Instagram). Drawn in code,
+   so they stay sharp at any size. Text is 28px (was 26). ---- */
+function posterIcon(ctx, kind, x, cy, s){
+  // x = left edge, cy = vertical centre, s = size (px)
+  var r = s/2, cx = x + r;
+  ctx.save(); ctx.shadowBlur = 0;
+  if(kind==='whatsapp'){
+    ctx.fillStyle = '#25D366';
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(cx - r*0.62, cy + r*0.55); ctx.lineTo(cx - r*0.92, cy + r*0.98); ctx.lineTo(cx - r*0.28, cy + r*0.86); ctx.closePath(); ctx.fill(); // speech tail
+    ctx.fillStyle = '#ffffff'; drawHandset(ctx, cx, cy, r*0.95);
+  } else if(kind==='phone'){
+    ctx.fillStyle = 'rgba(255,255,255,.95)';
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#5B3AA6'; drawHandset(ctx, cx, cy, r*0.95);
+  } else if(kind==='instagram'){
+    var g = ctx.createLinearGradient(x, cy + r, x + s, cy - r);
+    g.addColorStop(0, '#feda75'); g.addColorStop(0.3, '#fa7e1e'); g.addColorStop(0.6, '#d62976'); g.addColorStop(0.85, '#962fbf'); g.addColorStop(1, '#4f5bd5');
+    ctx.fillStyle = g; ctx.beginPath(); if(ctx.roundRect) ctx.roundRect(x, cy - r, s, s, s*0.28); else ctx.rect(x, cy - r, s, s); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = s*0.085;
+    ctx.beginPath(); if(ctx.roundRect) ctx.roundRect(x + s*0.2, cy - r*0.6, s*0.6, s*0.6, s*0.17); else ctx.rect(x + s*0.2, cy - r*0.6, s*0.6, s*0.6); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, s*0.14, 0, Math.PI*2); ctx.stroke();
+    ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(x + s*0.66, cy - r*0.33, s*0.045, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+}
+function drawHandset(ctx, cx, cy, r){
+  // a classic phone receiver, tilted
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(-Math.PI/4); var u = r/10;
+  ctx.beginPath();
+  if(ctx.roundRect){
+    ctx.roundRect(-5.2*u, -2.2*u, 3.4*u, 4.4*u, 1.2*u);   // ear piece
+    ctx.roundRect(1.8*u, -2.2*u, 3.4*u, 4.4*u, 1.2*u);    // mouth piece
+  } else { ctx.rect(-5.2*u, -2.2*u, 3.4*u, 4.4*u); ctx.rect(1.8*u, -2.2*u, 3.4*u, 4.4*u); }
+  ctx.fill();
+  ctx.lineWidth = 2.2*u; ctx.strokeStyle = ctx.fillStyle; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(0, 2.4*u, 4.6*u, Math.PI*1.12, Math.PI*1.88); ctx.stroke();
+  ctx.restore();
+}
+function drawPosterContacts(ctx, W, baseY, INTER){
+  var cts = bizContacts(), get = function(label){ var c = cts.find(function(x){ return x.label===label; }); return c ? c.value : ''; };
+  var items = [];
+  var both = get('Phone & WhatsApp'), ph = get('Phone'), wa = get('WhatsApp'), ig = get('Instagram');
+  if(both) items.push({icons:['whatsapp','phone'], text:both});
+  else { if(wa) items.push({icons:['whatsapp'], text:wa}); if(ph) items.push({icons:['phone'], text:ph}); }
+  if(ig) items.push({icons:['instagram'], text:ig});
+  var FS = 28, IS = 32, GAP = 8, SEP = 34;
+  ctx.font = '500 '+FS+'px '+INTER; ctx.textAlign = 'left';
+  if(!items.length){ ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,.88)'; ctx.fillText('Sound · Lights · DJ', W/2, baseY); return; }
+  var widthOf = function(it){ return it.icons.length*(IS+GAP) + ctx.measureText(it.text).width; };
+  var total = items.reduce(function(sum, it){ return sum + widthOf(it); }, 0) + SEP*(items.length-1);
+  if(total > W - 60 && items.length > 1){ FS = 25; IS = 29; ctx.font = '500 '+FS+'px '+INTER; total = items.reduce(function(sum, it){ return sum + widthOf(it); }, 0) + SEP*(items.length-1); }
+  var x = (W - total)/2, cy = baseY - FS*0.36;
+  items.forEach(function(it, i){
+    it.icons.forEach(function(k){ posterIcon(ctx, k, x, cy, IS); x += IS + GAP; });
+    ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fillText(it.text, x, baseY); x += ctx.measureText(it.text).width;
+    if(i < items.length-1){ ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.fillText('·', x + SEP/2 - 4, baseY); x += SEP; }
+  });
+  ctx.textAlign = 'center';
+}
+function openTeaserPoster(id, keep){
   var b = DB.bookings.find(function(x){ return x.id===id; }); if(!b) return;
-  var state = {theme: Math.floor(Math.random()*POSTER_THEMES.length), seed: Math.floor(Math.random()*1e9)+1};
+  var state = keep || {theme: Math.floor(Math.random()*POSTER_THEMES.length), seed: Math.floor(Math.random()*1e9)+1};
   var body = '<canvas id="posterCanvas" class="poster-canvas" role="img" aria-label="Teaser poster for '+esc(b.name)+'"></canvas>' +
     '<input type="file" accept="image/*" id="pPhoto" hidden>' +
-    '<div class="btnrow" style="margin-top:12px;"><button class="btn ghost" id="pNew">New background</button><button class="btn ghost" id="pPick">Use a photo</button></div>' +
+    '<div class="btnrow" style="margin-top:12px;"><button class="btn ghost" id="pNew">New background</button><button class="btn ghost" id="pPick">'+(state.photo?'Another photo':'Use a photo')+'</button></div>' +
+    '<button class="btn ghost" id="pVideo" style="width:100%;margin-top:8px;">🎬 Make a WhatsApp status video (music + effects)</button>' +
     '<div class="hint" style="margin-top:10px;"><b>New background</b> draws a different party scene; <b>Use a photo</b> puts one from your gallery behind the text (it stays on this phone and isn\'t uploaded). Download it, share it, or take a screenshot to forward to the client.</div>';
   var foot = '<button class="btn primary" id="pSave">Download</button>' +
     (navigator.share ? '<button class="btn ghost" id="pShare">Share…</button>' : '');
@@ -3527,6 +3588,9 @@ function openTeaserPoster(id){
     img.onerror = function(){ toast('That file couldn\'t be opened as a picture'); };
     img.src = url;
   };
+  document.getElementById('pVideo').onclick = function(){
+    fontsReady.then(function(){ draw(); openStatusVideo(id, cv, function(){ openTeaserPoster(id, state); }); });
+  };
   document.getElementById('pNew').onclick = function(){ state.photo = null; document.getElementById('pPick').textContent = 'Use a photo'; state.theme = (state.theme + 1 + Math.floor(Math.random()*(POSTER_THEMES.length-1))) % POSTER_THEMES.length; state.seed = Math.floor(Math.random()*1e9)+1; draw(); };
   document.getElementById('pSave').onclick = function(){
     cv.toBlob(function(blob){ var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fname; document.body.appendChild(a); a.click();
@@ -3539,6 +3603,317 @@ function openTeaserPoster(id){
       if(navigator.canShare && navigator.canShare({files:[file]})) navigator.share({files:[file], title: b.eventType+' – '+b.name}).catch(function(){});
       else { toast('Sharing images isn\'t supported here — use Download'); }
     }, 'image/png');
+  };
+}
+
+/* ================================ STATUS VIDEO ================================
+   Turns the teaser poster into a portrait (9:16) video for WhatsApp Status: the user picks a song
+   from the phone (optional), a length and some effects, previews it, then we record the animated
+   canvas plus the music with MediaRecorder. MP4 where the browser can make it (iPhone Safari,
+   recent Chrome); otherwise WebM with a warning. Nothing is uploaded — it all happens on the phone. */
+var SV_W = 720, SV_H = 1280, SV_FPS = 30;
+var SV_LENGTHS = [15, 30, 60, 90];
+var SV_EFFECTS = [
+  {k:'dissolve', l:'✨ Dissolve in/out'}, {k:'zoom', l:'🔍 Slow zoom'}, {k:'ripple', l:'🌊 Water ripple'},
+  {k:'snow', l:'❄️ Snowfall'}, {k:'confetti', l:'🎊 Confetti'}, {k:'sparkle', l:'⭐ Sparkles'},
+  {k:'fireworks', l:'🎆 Fireworks'}, {k:'disco', l:'🪩 Disco lights'}, {k:'sweep', l:'💡 Light sweep'},
+  {k:'bubbles', l:'🫧 Bubbles'}, {k:'hearts', l:'💖 Hearts'}, {k:'petals', l:'🌸 Petals'},
+  {k:'rain', l:'🌧️ Rain'}, {k:'beat', l:'🔊 Beat bounce'}, {k:'glitch', l:'📺 Glitch'}
+];
+function svMime(){
+  if(typeof MediaRecorder==='undefined') return null;
+  // H.264 + AAC in MP4 first: that's what WhatsApp and iPhones play everywhere.
+  var c = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1.4D401F,mp4a.40.2', 'video/mp4;codecs=avc1.640028,mp4a.40.2',
+    'video/mp4;codecs=avc3.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=avc1', 'video/mp4',
+    'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  for(var i=0;i<c.length;i++){ try{ if(MediaRecorder.isTypeSupported(c[i])) return c[i]; }catch(e){} }
+  return '';
+}
+function svCanRecord(){ var cv = document.createElement('canvas'); return !!(cv.captureStream && svMime()!==null); }
+function fmtSec(s){ s = Math.max(0, Math.floor(s||0)); return Math.floor(s/60)+':'+('0'+(s%60)).slice(-2); }
+
+// Background for the top/bottom bands: the poster blurred by scaling it down and back up (works everywhere).
+function svMakeBackdrop(poster){
+  var tiny = document.createElement('canvas'); tiny.width = 27; tiny.height = 48;
+  var t = tiny.getContext('2d'), r = Math.max(27/poster.width, 48/poster.height);
+  t.drawImage(poster, (27-poster.width*r)/2, (48-poster.height*r)/2, poster.width*r, poster.height*r);
+  var bd = document.createElement('canvas'); bd.width = SV_W; bd.height = SV_H;
+  var c = bd.getContext('2d'); c.imageSmoothingEnabled = true; c.drawImage(tiny, 0, 0, SV_W, SV_H);
+  c.fillStyle = 'rgba(0,0,0,.45)'; c.fillRect(0, 0, SV_W, SV_H);
+  return bd;
+}
+
+// Particles for each effect, made once from a seed so the preview and the video match.
+function svMakeScene(effects, seed){
+  var rnd = rngFrom(seed), on = {}; effects.forEach(function(k){ on[k] = true; });
+  var mk = function(n, f){ var a = []; for(var i=0;i<n;i++) a.push(f(i)); return a; };
+  var COLORS = ['#ff3ea5','#ffd23f','#29d3ff','#7c5cff','#39ff14','#ff7a18','#ffffff'];
+  var sc = {on:on, rnd:rnd, seed:seed};
+  if(on.snow) sc.snow = mk(150, function(){ return {x:rnd()*SV_W, y:rnd()*SV_H, r:1.5+rnd()*4, v:40+rnd()*90, ph:rnd()*6.28, d:10+rnd()*25}; });
+  if(on.confetti) sc.confetti = mk(130, function(){ return {x:rnd()*SV_W, y:rnd()*SV_H, w:8+rnd()*10, h:4+rnd()*6, v:90+rnd()*140, rot:rnd()*6.28, vr:(rnd()-.5)*8, c:COLORS[Math.floor(rnd()*COLORS.length)], ph:rnd()*6.28}; });
+  if(on.sparkle) sc.sparkle = mk(55, function(){ return {x:rnd()*SV_W, y:rnd()*SV_H, s:6+rnd()*14, sp:1.5+rnd()*3, ph:rnd()*6.28}; });
+  if(on.bubbles) sc.bubbles = mk(45, function(){ return {x:rnd()*SV_W, y:rnd()*SV_H, r:6+rnd()*22, v:40+rnd()*70, ph:rnd()*6.28}; });
+  if(on.hearts) sc.hearts = mk(34, function(){ return {x:rnd()*SV_W, y:rnd()*SV_H, s:12+rnd()*22, v:50+rnd()*80, ph:rnd()*6.28, c:['#ff4d8d','#ff2e63','#ff8fb1','#ffffff'][Math.floor(rnd()*4)]}; });
+  if(on.petals) sc.petals = mk(60, function(){ return {x:rnd()*SV_W, y:rnd()*SV_H, s:7+rnd()*9, v:50+rnd()*70, rot:rnd()*6.28, vr:(rnd()-.5)*3, ph:rnd()*6.28, c:['#ffb7c5','#ff8fab','#ffd1dc','#f48fb1'][Math.floor(rnd()*4)]}; });
+  if(on.rain) sc.rain = mk(170, function(){ return {x:rnd()*SV_W*1.2, y:rnd()*SV_H, l:18+rnd()*26, v:700+rnd()*500}; });
+  if(on.fireworks) sc.fw = mk(24, function(i){ return {t:0.6 + i*1.25 + rnd()*0.4, x:80+rnd()*(SV_W-160), y:140+rnd()*520, c:COLORS[Math.floor(rnd()*COLORS.length)], n:46, sp:180+rnd()*140}; });
+  if(on.dissolve) sc.cells = mk(12*16, function(){ return rnd(); });
+  if(on.glitch) sc.glitch = mk(40, function(){ return {t:rnd(), y:rnd(), h:0.02+rnd()*0.06, dx:(rnd()-.5)*60}; });
+  return sc;
+}
+
+// Draws one frame at time t (s) of a video D seconds long. level = music loudness 0..1 (beat bounce).
+function svDrawFrame(ctx, poster, backdrop, sc, t, D, level){
+  var on = sc.on, W = SV_W, H = SV_H;
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  ctx.drawImage(backdrop, 0, 0);
+  // poster placement (4:5 poster across the full width, centred)
+  var pw = W, ph = W*poster.height/poster.width, px = 0, py = (H-ph)/2;
+  var scale = 1;
+  if(on.zoom) scale *= 1 + 0.07*(t/D);
+  if(on.beat) scale *= 1 + 0.035*level;
+  var dw = pw*scale, dh = ph*scale, dx = px - (dw-pw)/2, dy = py - (dh-ph)/2;
+  if(on.zoom){ dx += Math.sin(t*0.35)*8; dy += Math.cos(t*0.3)*6; }
+
+  // disco spots behind/over the poster
+  if(on.disco){
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    ['rgba(255,62,165,.20)','rgba(41,211,255,.20)','rgba(255,210,63,.18)'].forEach(function(c, i){
+      var a = t*(0.6+i*0.25) + i*2.1, ox = W*(0.2+0.3*i), oy = -40;
+      ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(ox, oy);
+      ctx.lineTo(ox + Math.cos(a+1.35)*H*1.3 - 160, oy + Math.sin(a*0.5+1.4)*H*0.2 + H*1.2);
+      ctx.lineTo(ox + Math.cos(a+1.35)*H*1.3 + 160, oy + Math.sin(a*0.5+1.4)*H*0.2 + H*1.2); ctx.closePath(); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  // dissolve: blocks appear at the start and vanish at the end
+  var inP = on.dissolve ? Math.min(1, t/1.8) : 1, outP = on.dissolve ? Math.min(1, Math.max(0, (D - t)/1.4)) : 1, vis = Math.min(inP, outP);
+  var drawPoster = function(){
+    if(on.ripple){
+      var SL = 4, amp = 7, k = poster.height/dh;   // k: poster pixels per screen pixel, vertically
+      for(var y=0; y<dh; y+=SL){
+        var off = Math.sin(y/38 + t*3.2)*amp + Math.sin(y/97 - t*1.7)*amp*0.6;
+        ctx.drawImage(poster, 0, y*k, poster.width, SL*k, dx+off, dy+y, dw, SL+0.6);
+      }
+    } else ctx.drawImage(poster, dx, dy, dw, dh);
+  };
+  if(vis >= 1) drawPoster();
+  else if(vis > 0){
+    var cols = 12, rows = 16, cw = dw/cols, chh = dh/rows;
+    ctx.save(); ctx.beginPath();
+    for(var i=0;i<cols*rows;i++){ if(sc.cells[i] < vis){ var cx = i%cols, cy = Math.floor(i/cols); ctx.rect(dx+cx*cw, dy+cy*chh, cw+0.5, chh+0.5); } }
+    ctx.clip(); drawPoster(); ctx.restore();
+    // a sparkle edge where blocks are arriving
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = 'rgba(255,255,255,.35)';
+    for(var j=0;j<cols*rows;j++){ var d = vis - sc.cells[j]; if(d > 0 && d < 0.06){ ctx.fillRect(dx+(j%cols)*cw, dy+Math.floor(j/cols)*chh, cw, chh); } }
+    ctx.restore();
+  }
+
+  // glitch: a few frames with sliced, colour-shifted strips
+  if(on.glitch && vis > 0.9){
+    var gt = (t % 3.2)/3.2;
+    sc.glitch.forEach(function(g){
+      if(Math.abs(gt - g.t) < 0.012){
+        var gy = dy + g.y*dh, gh = g.h*dh;
+        ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.55;
+        ctx.drawImage(poster, 0, g.y*poster.height, poster.width, g.h*poster.height, dx + g.dx, gy, dw, gh);
+        ctx.fillStyle = 'rgba(255,0,90,.18)'; ctx.fillRect(dx, gy, dw, gh);
+        ctx.restore();
+      }
+    });
+  }
+
+  // light sweep across the poster every 3.5 s
+  if(on.sweep && vis > 0.9){
+    var p = (t % 3.5)/3.5, bx = -W*0.6 + p*W*2.2;
+    ctx.save(); ctx.beginPath(); ctx.rect(dx, dy, dw, dh); ctx.clip(); ctx.globalCompositeOperation = 'lighter';
+    var g2 = ctx.createLinearGradient(bx, 0, bx+220, 120);
+    g2.addColorStop(0, 'rgba(255,255,255,0)'); g2.addColorStop(0.5, 'rgba(255,255,255,.28)'); g2.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g2; ctx.translate(0, 0); ctx.fillRect(0, 0, W, H); ctx.restore();
+  }
+  if(on.beat && level > 0.55){ ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = 'rgba(255,255,255,'+((level-0.55)*0.25)+')'; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+
+  // particles
+  var wrapY = function(y){ return ((y % (H+60)) + (H+60)) % (H+60) - 30; };
+  if(sc.snow){ ctx.fillStyle = 'rgba(255,255,255,.9)'; sc.snow.forEach(function(f){ var y = wrapY(f.y + f.v*t), x = f.x + Math.sin(t*1.2 + f.ph)*f.d; ctx.globalAlpha = 0.55 + 0.45*Math.sin(f.ph); ctx.beginPath(); ctx.arc(x, y, f.r, 0, 6.283); ctx.fill(); }); ctx.globalAlpha = 1; }
+  if(sc.rain){ ctx.strokeStyle = 'rgba(190,220,255,.55)'; ctx.lineWidth = 2; ctx.beginPath(); sc.rain.forEach(function(r){ var y = wrapY(r.y + r.v*t), x = r.x - (r.v*t*0.18) % (W*1.2); if(x < -40) x += W*1.2; ctx.moveTo(x, y); ctx.lineTo(x - r.l*0.18, y + r.l); }); ctx.stroke(); }
+  if(sc.confetti){ sc.confetti.forEach(function(c){ var y = wrapY(c.y + c.v*t), x = c.x + Math.sin(t*2 + c.ph)*22; ctx.save(); ctx.translate(x, y); ctx.rotate(c.rot + c.vr*t); ctx.scale(1, Math.abs(Math.cos(t*3 + c.ph))); ctx.fillStyle = c.c; ctx.fillRect(-c.w/2, -c.h/2, c.w, c.h); ctx.restore(); }); }
+  if(sc.petals){ sc.petals.forEach(function(c){ var y = wrapY(c.y + c.v*t), x = c.x + Math.sin(t*1.1 + c.ph)*40; ctx.save(); ctx.translate(x, y); ctx.rotate(c.rot + c.vr*t); ctx.fillStyle = c.c; ctx.globalAlpha = 0.9; ctx.beginPath(); ctx.ellipse(0, 0, c.s, c.s*0.55, 0, 0, 6.283); ctx.fill(); ctx.restore(); }); }
+  if(sc.bubbles){ ctx.lineWidth = 2; sc.bubbles.forEach(function(b){ var y = wrapY(b.y - b.v*t), x = b.x + Math.sin(t*1.4 + b.ph)*16; ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.fillStyle = 'rgba(160,220,255,.10)'; ctx.beginPath(); ctx.arc(x, y, b.r, 0, 6.283); ctx.fill(); ctx.stroke(); ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.beginPath(); ctx.arc(x - b.r*0.35, y - b.r*0.35, b.r*0.18, 0, 6.283); ctx.fill(); }); }
+  if(sc.hearts){ sc.hearts.forEach(function(h){ var y = wrapY(h.y - h.v*t), x = h.x + Math.sin(t*1.3 + h.ph)*24, s = h.s; ctx.save(); ctx.translate(x, y); ctx.globalAlpha = 0.85; ctx.fillStyle = h.c; ctx.beginPath(); ctx.moveTo(0, s*0.3); ctx.bezierCurveTo(-s, -s*0.4, -s*0.5, -s*1.1, 0, -s*0.5); ctx.bezierCurveTo(s*0.5, -s*1.1, s, -s*0.4, 0, s*0.3); ctx.fill(); ctx.restore(); }); }
+  if(sc.sparkle){ ctx.save(); ctx.globalCompositeOperation = 'lighter'; sc.sparkle.forEach(function(s){ var a = Math.max(0, Math.sin(t*s.sp + s.ph)); if(a < 0.05) return; var r = s.s*a; ctx.fillStyle = 'rgba(255,245,200,'+a+')'; ctx.beginPath(); ctx.moveTo(s.x, s.y - r); ctx.lineTo(s.x + r*0.22, s.y - r*0.22); ctx.lineTo(s.x + r, s.y); ctx.lineTo(s.x + r*0.22, s.y + r*0.22); ctx.lineTo(s.x, s.y + r); ctx.lineTo(s.x - r*0.22, s.y + r*0.22); ctx.lineTo(s.x - r, s.y); ctx.lineTo(s.x - r*0.22, s.y - r*0.22); ctx.closePath(); ctx.fill(); }); ctx.restore(); }
+  if(sc.fw){
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    sc.fw.forEach(function(f){
+      var lt = ((t - f.t) % (sc.fw.length*1.25)); if(lt < 0 || lt > 1.6) return;
+      var fade = 1 - lt/1.6; ctx.fillStyle = f.c; ctx.globalAlpha = fade;
+      for(var i=0;i<f.n;i++){ var a = i/f.n*6.283, r = f.sp*lt*(0.85 + 0.15*Math.sin(i*7)); ctx.beginPath(); ctx.arc(f.x + Math.cos(a)*r, f.y + Math.sin(a)*r + 60*lt*lt, 3.2*fade + 0.8, 0, 6.283); ctx.fill(); }
+    });
+    ctx.restore(); ctx.globalAlpha = 1;
+  }
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+}
+
+var SV = null; // the open status-video screen (audio, loops)
+function svStop(){
+  if(!SV) return;
+  SV.running = false; cancelAnimationFrame(SV.raf);
+  if(SV.src){ try{ SV.src.stop(); }catch(e){} SV.src = null; }
+  if(SV.rec && SV.rec.state !== 'inactive'){ try{ SV.rec.stop(); }catch(e){} }
+}
+function openStatusVideo(bookingId, posterCanvas, back){
+  var b = DB.bookings.find(function(x){ return x.id===bookingId; }); if(!b) return;
+  svStop();
+  // snapshot the poster as it looks now (background, photo and all)
+  var poster = document.createElement('canvas'); poster.width = posterCanvas.width; poster.height = posterCanvas.height;
+  poster.getContext('2d').drawImage(posterCanvas, 0, 0);
+  var pick = SV_EFFECTS.map(function(e){ return e.k; });
+  var shuffle = function(){ var a = pick.slice().sort(function(){ return Math.random()-0.5; }); return ['dissolve'].concat(a.filter(function(k){ return k!=='dissolve'; }).slice(0, 3)); };
+  SV = {bookingId:bookingId, poster:poster, backdrop:svMakeBackdrop(poster), effects:['dissolve','zoom','confetti','sweep'], len:30,
+    seed:Math.floor(Math.random()*1e9)+1, buffer:null, songName:'', start:0, actx:null, running:false, raf:0, blob:null};
+  SV.scene = svMakeScene(SV.effects, SV.seed);
+  var canRec = svCanRecord();
+  var body =
+    '<button class="btn ghost sm" id="svBack" style="margin-bottom:10px;">‹ Back to the poster</button>' +
+    '<canvas id="svCanvas" class="sv-canvas" width="'+SV_W+'" height="'+SV_H+'"></canvas>' +
+    '<div class="btnrow" style="margin-top:10px;"><button class="btn ghost" id="svPlay">▶ Preview</button><button class="btn ghost" id="svShuffle">🎲 Surprise me</button></div>' +
+    '<div class="field" style="margin-top:14px;"><label>Music</label>' +
+      '<input type="file" accept="audio/*,.mp3,.m4a,.aac,.wav" id="svSong" hidden>' +
+      '<button class="btn ghost" id="svSongBtn" style="width:100%;">🎵 Choose a song from this phone</button>' +
+      '<div id="svSongInfo" class="hint" style="margin-top:6px;">Optional. Songs you\'ve downloaded or saved in Files work; streaming apps (Spotify, Apple Music) don\'t allow it.</div>' +
+      '<div id="svStartWrap" style="display:none;margin-top:8px;"><label style="display:flex;justify-content:space-between;">Start the song at <b id="svStartLbl">0:00</b></label><input type="range" id="svStart" min="0" max="0" step="1" value="0" style="width:100%;"></div>' +
+    '</div>' +
+    '<div class="field"><label>Length</label>' + chips('svLen', SV_LENGTHS.map(function(x){ return x+' sec'; }), SV.len+' sec') +
+      '<div class="hint">WhatsApp Status takes videos up to 90 seconds.</div></div>' +
+    '<div class="field"><label>Effects <span style="opacity:.6;text-transform:none;">— pick as many as you like</span></label><div class="chipwrap" id="svFx">' +
+      SV_EFFECTS.map(function(e){ return '<button type="button" class="chip'+(SV.effects.indexOf(e.k)>-1?' sel':'')+'" data-val="'+e.k+'">'+e.l+'</button>'; }).join('') + '</div></div>' +
+    '<div id="svOut"></div>' +
+    (canRec ? '' : '<div class="hint" style="color:var(--bad);">This browser can\'t record video. Try Safari on iPhone or Chrome on Android.</div>');
+  var foot = '<button class="btn primary" id="svMake"'+(canRec?'':' disabled')+'>🎬 Create video</button>';
+  openSheet('Status video', body, foot);
+  var cv = document.getElementById('svCanvas'), ctx = cv.getContext('2d');
+  var still = function(t){ svDrawFrame(ctx, SV.poster, SV.backdrop, SV.scene, t, SV.len, 0); };
+  still(2.2);
+  var stopPreview = function(){ if(!SV) return; SV.running = false; cancelAnimationFrame(SV.raf); if(SV.src){ try{ SV.src.stop(); }catch(e){} SV.src = null; } document.getElementById('svPlay').textContent = '▶ Preview'; };
+  var getCtx = function(){
+    if(!SV.actx){ var AC = window.AudioContext || window.webkitAudioContext; if(!AC) return null; SV.actx = new AC(); SV.analyser = SV.actx.createAnalyser(); SV.analyser.fftSize = 256; SV.levels = new Uint8Array(SV.analyser.frequencyBinCount); }
+    if(SV.actx.state==='suspended') SV.actx.resume();
+    return SV.actx;
+  };
+  var level = function(t){
+    if(SV.src && SV.analyser){ SV.analyser.getByteFrequencyData(SV.levels); var s = 0; for(var i=1;i<14;i++) s += SV.levels[i]; return Math.min(1, s/(13*200)); }
+    var beat = (t*2) % 1; return Math.max(0, 1 - beat*4); // no music: a steady 120 bpm pulse
+  };
+  // plays the chosen part of the song into the speakers (and into `extraDest` while recording)
+  var startSong = function(extraDest){
+    if(!SV.buffer) return null;
+    var ac = getCtx(); if(!ac) return null;
+    var src = ac.createBufferSource(); src.buffer = SV.buffer;
+    var gain = ac.createGain(); var now = ac.currentTime;
+    gain.gain.setValueAtTime(0, now); gain.gain.linearRampToValueAtTime(1, now + 0.6);
+    gain.gain.setValueAtTime(1, now + Math.max(0.7, SV.len - 1.8)); gain.gain.linearRampToValueAtTime(0, now + SV.len);
+    src.connect(gain); gain.connect(SV.analyser); gain.connect(ac.destination); if(extraDest) gain.connect(extraDest);
+    src.start(0, Math.min(SV.start, Math.max(0, SV.buffer.duration - 1)), SV.len + 0.2);
+    SV.src = src; return src;
+  };
+  var loop = function(onDone){
+    var t0 = performance.now();
+    var step = function(){
+      if(!SV || !SV.running || !document.body.contains(cv)){ if(SV) SV.running = false; return; }
+      var t = (performance.now() - t0)/1000;
+      if(t >= SV.len){ svDrawFrame(ctx, SV.poster, SV.backdrop, SV.scene, SV.len, SV.len, 0); SV.running = false; if(onDone) onDone(); return; }
+      svDrawFrame(ctx, SV.poster, SV.backdrop, SV.scene, t, SV.len, level(t));
+      var bar = document.getElementById('svProg'); if(bar) bar.style.width = (t/SV.len*100)+'%';
+      SV.raf = requestAnimationFrame(step);
+    };
+    SV.running = true; SV.raf = requestAnimationFrame(step);
+  };
+  var refresh = function(){ SV.scene = svMakeScene(SV.effects, SV.seed); if(!SV.running) still(2.2); };
+
+  document.getElementById('svBack').onclick = function(){ svStop(); back(); };
+  document.getElementById('svPlay').onclick = function(){
+    if(SV.running){ stopPreview(); return; }
+    getCtx(); startSong(null); this.textContent = '⏸ Stop'; loop(function(){ stopPreview(); });
+  };
+  wireChips('svLen', false, function(v){ SV.len = parseInt(v,10) || 30; syncStart(); });
+  wireChips('svFx', true, function(vals){ SV.effects = vals; refresh(); });
+  document.getElementById('svShuffle').onclick = function(){
+    SV.effects = shuffle(); SV.seed = Math.floor(Math.random()*1e9)+1;
+    document.querySelectorAll('#svFx .chip').forEach(function(c){ c.classList.toggle('sel', SV.effects.indexOf(c.dataset.val)>-1); });
+    refresh(); toast('Effects: '+SV.effects.map(function(k){ return SV_EFFECTS.find(function(e){ return e.k===k; }).l.replace(/^\S+\s/,''); }).join(', '));
+  };
+  var songIn = document.getElementById('svSong');
+  document.getElementById('svSongBtn').onclick = function(){ getCtx(); songIn.value = ''; songIn.click(); };
+  var syncStart = function(){
+    var r = document.getElementById('svStart'); if(!SV.buffer) return;
+    var max = Math.max(0, Math.floor(SV.buffer.duration - SV.len)); r.max = String(max);
+    if(SV.start > max){ SV.start = max; r.value = String(max); }
+    document.getElementById('svStartLbl').textContent = fmtSec(SV.start) + ' – ' + fmtSec(Math.min(SV.buffer.duration, SV.start + SV.len));
+  };
+  document.getElementById('svStart').oninput = function(){ SV.start = Number(this.value)||0; syncStart(); };
+  songIn.onchange = function(){
+    var f = songIn.files && songIn.files[0]; if(!f) return;
+    var info = document.getElementById('svSongInfo'); info.textContent = 'Loading '+f.name+'…';
+    var ac = getCtx(); if(!ac){ info.textContent = 'This browser can\'t play music here.'; return; }
+    var rd = new FileReader();
+    rd.onload = function(){
+      var ok = function(buf){
+        SV.buffer = buf; SV.songName = f.name; SV.start = 0;
+        info.innerHTML = '🎵 <b>'+esc(f.name)+'</b> · '+fmtSec(buf.duration) + ' &nbsp;<a href="#" id="svNoSong">Remove</a>';
+        document.getElementById('svSongBtn').textContent = '🎵 Choose a different song';
+        document.getElementById('svStartWrap').style.display = buf.duration > SV.len + 1 ? '' : 'none';
+        document.getElementById('svStart').value = '0'; syncStart();
+        document.getElementById('svNoSong').onclick = function(e){ e.preventDefault(); stopPreview(); SV.buffer = null; SV.songName = ''; info.textContent = 'No music.'; document.getElementById('svStartWrap').style.display = 'none'; document.getElementById('svSongBtn').textContent = '🎵 Choose a song from this phone'; };
+      };
+      var bad = function(){ info.textContent = 'That file couldn\'t be played. Try an MP3 or M4A song.'; };
+      try{ var pr = ac.decodeAudioData(rd.result, ok, bad); if(pr && pr.catch) pr.catch(bad); }catch(e){ bad(); }
+    };
+    rd.readAsArrayBuffer(f);
+  };
+
+  document.getElementById('svMake').onclick = function(){
+    var mime = svMime(); if(mime===null || !cv.captureStream){ toast('This browser can\'t record video'); return; }
+    stopPreview();
+    var btn = this; btn.disabled = true; btn.textContent = 'Recording… keep this screen open';
+    var out = document.getElementById('svOut');
+    out.innerHTML = '<div class="sv-prog"><i id="svProg"></i></div><div class="hint" style="margin-top:6px;">Recording '+SV.len+' seconds in real time. Keep the app open and the screen on until it finishes.</div>';
+    var vs = cv.captureStream(SV_FPS), tracks = vs.getVideoTracks().slice();
+    var ac = SV.buffer ? getCtx() : null, dest = null;
+    if(ac && ac.createMediaStreamDestination){ dest = ac.createMediaStreamDestination(); tracks = tracks.concat(dest.stream.getAudioTracks()); }
+    var stream = new MediaStream(tracks), chunks = [];
+    var rec; try{ rec = mime ? new MediaRecorder(stream, {mimeType:mime, videoBitsPerSecond:2500000, audioBitsPerSecond:128000}) : new MediaRecorder(stream); }
+    catch(e){ try{ rec = new MediaRecorder(stream); }catch(e2){ toast('Recording isn\'t available here'); btn.disabled = false; btn.textContent = '🎬 Create video'; return; } }
+    SV.rec = rec;
+    rec.ondataavailable = function(e){ if(e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = function(){
+      tracks.forEach(function(tr){ try{ tr.stop(); }catch(e){} });
+      if(SV && SV.src){ try{ SV.src.stop(); }catch(e){} SV.src = null; }
+      btn.disabled = false; btn.textContent = '🎬 Create again';
+      if(!chunks.length){ out.innerHTML = '<div class="hint" style="color:var(--bad);">Nothing was recorded — the screen may have turned off. Please try again.</div>'; return; }
+      var full = rec.mimeType || mime || 'video/mp4', type = full.split(';')[0], isMp4 = /mp4/.test(type);
+      var h264 = /avc|h264/i.test(full) || (isMp4 && /iPhone|iPad|Macintosh/.test(navigator.userAgent) && !/Chrome|CriOS|Android/.test(navigator.userAgent));
+      var blob = new Blob(chunks, {type:type}); SV.blob = blob;
+      var fname = 'Status_'+String(b.name||'event').replace(/[^\w]+/g,'_')+'_'+(b.eventDate||'')+(isMp4?'.mp4':'.webm');
+      var url = URL.createObjectURL(blob);
+      out.innerHTML = '<div class="card" style="margin-top:10px;"><div style="font-weight:700;margin-bottom:8px;">✅ Your video is ready · '+(blob.size/1048576).toFixed(1)+' MB</div>' +
+        '<video src="'+url+'" controls playsinline style="width:100%;max-height:52vh;border-radius:12px;background:#000;"></video>' +
+        '<div class="btnrow" style="margin-top:10px;">'+(navigator.share ? '<button class="btn primary" id="svShare">Share / Save</button>' : '')+'<button class="btn ghost" id="svDl">Download</button></div>' +
+        '<div class="hint" style="margin-top:8px;">'+(navigator.share ? '<b>Share / Save</b> → pick <b>Save Video</b> to keep it in Photos, or WhatsApp → <b>My status</b>. ' : '')+'In WhatsApp: <b>Updates → My status → pick the video</b>.'+
+          (h264 ? '' : ' <b>Note:</b> this browser couldn\'t make a standard (H.264) video, so WhatsApp may not accept it. Use Safari on iPhone or an up-to-date Chrome on Android.')+'</div></div>';
+      document.getElementById('svDl').onclick = function(){ var a = document.createElement('a'); a.href = url; a.download = fname; document.body.appendChild(a); a.click(); setTimeout(function(){ a.remove(); }, 1500); toast('Video downloaded'); };
+      var sb = document.getElementById('svShare');
+      if(sb) sb.onclick = function(){
+        var file = new File([blob], fname, {type:type});
+        if(navigator.canShare && navigator.canShare({files:[file]})) navigator.share({files:[file], title:(b.eventType||'Event')+' – '+b.name}).catch(function(){});
+        else toast('Sharing videos isn\'t supported here — use Download');
+      };
+    };
+    // first frame, then start music + recorder together
+    svDrawFrame(ctx, SV.poster, SV.backdrop, SV.scene, 0, SV.len, 0);
+    if(SV.buffer) startSong(dest);
+    rec.start(1000);
+    loop(function(){ setTimeout(function(){ if(rec.state !== 'inactive') rec.stop(); }, 250); });
   };
 }
 
