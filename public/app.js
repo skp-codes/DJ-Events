@@ -41,6 +41,9 @@ function resGroups(){
   return st.resourceGroups;
 }
 function resGroup(key){ return resGroups().find(function(g){ return g.key===key; }) || null; }
+// On the client confirmation, a group shows either all its items on the booking (packages do by default)
+// or only items marked "share with client".
+function groupCardAll(g){ return g ? (g.card ? g.card==='all' : g.alloc==='equipment') : false; }
 function resGroupLabel(key){ var g = resGroup(key); return g ? g.label : (key||'Other'); }
 var DEFAULT_ALLOC = {
   'Corporate Event': {equip:7500, transport:1500},
@@ -3147,34 +3150,94 @@ function bizContacts(){
   }
   return L;
 }
-function sharedResources(b){
-  var by = {};
-  allocatedResources(b).filter(function(r){ return r.shareWithClient; }).forEach(function(r){
-    var g = resGroupLabel(r.type); (by[g] = by[g] || []).push({id:r.id, name:r.name});
+// Resources on the booking for the card. `def` = shown unless removed; others can be added while editing.
+function cardResources(b){
+  var list = [];
+  allocatedResources(b).forEach(function(r){
+    var g = resGroup(r.type);
+    list.push({key:'res:'+r.id, group:resGroupLabel(r.type), name:r.name, def: groupCardAll(g) || !!r.shareWithClient});
   });
-  return resGroups().map(function(g){ return {group:g.label, items:by[g.label]||[]}; }).filter(function(x){ return x.items.length; });
+  var custom = b.allocCustom || {};
+  RES_ALLOC.forEach(function(a){
+    var t = String(custom[a.key]||'').trim();
+    var g = resGroups().find(function(x){ return x.alloc===a.key; });
+    if(t) list.push({key:'cus:'+a.key, group: g ? g.label : a.label, name:t, def: groupCardAll(g)});
+  });
+  return list;
+}
+function sharedResources(b){ // kept for callers that only need the default set
+  var by = {};
+  cardResources(b).filter(function(r){ return r.def; }).forEach(function(r){ (by[r.group] = by[r.group] || []).push({id:r.key.slice(4), name:r.name}); });
+  return Object.keys(by).map(function(k){ return {group:k, items:by[k]}; });
 }
 function clientPayments(b){
   return (b.payments||[]).slice().sort(function(x,y){ return (x.date||'').localeCompare(y.date||''); }).map(function(p, i){
     return {key:'pay:'+(p.id||i), date:p.date, amount:Number(p.amount)||0, method:p.method||'', advance: !!(p.isAdvance || p.note==='Advance payment')};
   });
 }
-// Everything the confirmation can show, in order. `hid` = keys the user removed from the card.
-function clientParts(b, hid){
-  hid = hid || {};
-  var on = function(k){ return !hid[k]; };
+// Everything the confirmation can show, in order. Each item has a key; st.hid = removed, st.add = added
+// (items that are off by default), st.notes = your own lines. st is saved on the booking (b.card).
+function cardState(b){
+  var c = b.card && typeof b.card==='object' ? b.card : {};
+  return {hid: c.hid||{}, add: c.add||{}, notes: Array.isArray(c.notes) ? c.notes.slice() : []};
+}
+function cardOptional(b){
+  // [key, label for the "Add to the card" list, value] — off unless added
+  return [
+    ['row:phone', 'Client phone', [b.phone, b.altPhone].filter(Boolean).join(' / ')],
+    ['row:end', 'End time', b.endTime ? fmtTime(b.endTime) : ''],
+    ['row:bookedon', 'Booked on', b.bookingDate ? longDate(b.bookingDate) : ''],
+    ['row:ref', 'Booking ref.', String(b.id||'').slice(-6).toUpperCase()],
+    ['row:notes', 'Booking notes', b.notes||''],
+    ['sum:amount', 'Booking amount & discounts', discountTotal(b) ? 'yes' : '']
+  ].filter(function(o){ return o[2]; });
+}
+function clientParts(b, st){
+  st = st || cardState(b);
+  var hid = st.hid, add = st.add;
+  var on = function(k){ return !hid[k]; }, added = function(k){ return !!add[k] && !hid[k]; };
   var place = [b.location, b.area].filter(function(x){ return x && String(x).trim(); }).join(', ');
   var rows = [['row:event','Event',b.eventType||'—'], ['row:date','Date',longDate(b.eventDate)], ['row:start','Start',slotText(b.startSlot,b.startTime)],
     ['row:venue','Venue',b.partyHall||''], ['row:location','Location',place]].filter(function(r){ return r[2] && on(r[0]); });
-  var res = sharedResources(b).map(function(g){ return {group:g.group, items:g.items.filter(function(it){ return on('res:'+it.id); })}; }).filter(function(g){ return g.items.length; });
+  var opt = cardOptional(b), optVal = function(k){ var o = opt.find(function(x){ return x[0]===k; }); return o ? o[2] : ''; };
+  [['row:end','Ends'], ['row:phone','Contact number'], ['row:bookedon','Booked on'], ['row:ref','Booking ref.'], ['row:notes','Notes']].forEach(function(r){
+    if(added(r[0]) && optVal(r[0])) rows.push([r[0], r[1], optVal(r[0])]);
+  });
+  var by = {}, order = [];
+  cardResources(b).forEach(function(r){
+    if(!((r.def && on(r.key)) || added(r.key))) return;
+    if(!by[r.group]){ by[r.group] = []; order.push(r.group); }
+    by[r.group].push({key:r.key, name:r.name});
+  });
+  var res = order.map(function(g){ return {group:g, items:by[g]}; });
   var pays = clientPayments(b).filter(function(p){ return on(p.key); });
-  var net = bookingNet(b), disc = discountTotal(b);
-  var sums = [['sum:total','Total'+(disc?' (after '+fmtMoney(disc)+' discount)':''),fmtMoney(net)], ['sum:paid','Paid',fmtMoney(paidSoFarAll(b))], ['sum:balance','Balance',fmtMoney(balanceDue(b))]].filter(function(r){ return on(r[0]); });
+  var net = bookingNet(b), disc = discountTotal(b), showAmt = added('sum:amount');
+  var sums = [];
+  if(showAmt){
+    sums.push(['sum:amount','Booking amount',fmtMoney(b.totalAmount)]);
+    (b.discounts||[]).forEach(function(d, i){ sums.push(['sum:amount','Discount'+(d.note?' – '+d.note:''),'−'+fmtMoney(d.amount)]); });
+  }
+  sums = sums.concat([['sum:total', showAmt ? 'Total' : 'Total'+(disc?' (after '+fmtMoney(disc)+' discount)':''),fmtMoney(net)], ['sum:paid','Paid',fmtMoney(paidSoFarAll(b))], ['sum:balance','Balance',fmtMoney(balanceDue(b))]].filter(function(r){ return on(r[0]); }));
   var contacts = bizContacts().filter(function(c){ return on(c.key); });
-  return {rows:rows, res:res, pays:pays, showPays: on('sec:payments'), noPays: !clientPayments(b).length, sums:sums, bar: on('sum:bar'), foot: on('foot'), contacts:contacts, net:net};
+  var notes = st.notes.map(function(t, i){ return {key:'note:'+i, text:t}; });
+  return {rows:rows, res:res, pays:pays, showPays: on('sec:payments'), noPays: !clientPayments(b).length, sums:sums, bar: on('sum:bar'), foot: on('foot'), contacts:contacts, net:net, notes:notes};
 }
-function clientMessage(b, hid){
-  var biz = DB.settings.businessName || 'ReY Events', ph = DB.settings.businessPhone || '', P = clientParts(b, hid);
+// What can be added while editing: items that are off by default, plus anything removed.
+function cardAddable(b, st){
+  var out = [];
+  cardOptional(b).forEach(function(o){ if(!st.add[o[0]] || st.hid[o[0]]) out.push({key:o[0], label:o[1]}); });
+  cardResources(b).forEach(function(r){ var shown = (r.def && !st.hid[r.key]) || (st.add[r.key] && !st.hid[r.key]); if(!shown) out.push({key:r.key, label:r.group+': '+r.name}); });
+  var labels = {'row:event':'Event','row:date':'Date','row:start':'Start','row:venue':'Venue','row:location':'Location','sec:payments':'Payments section','sum:total':'Total','sum:paid':'Paid','sum:balance':'Balance','sum:bar':'Progress bar','foot':'Thank-you line'};
+  Object.keys(st.hid).forEach(function(k){
+    if(out.some(function(o){ return o.key===k; })) return;
+    if(labels[k]) out.push({key:k, label:labels[k]});
+    else if(k.indexOf('pay:')===0){ var p = clientPayments(b).find(function(x){ return x.key===k; }); if(p) out.push({key:k, label:'Payment '+fmtMoney(p.amount)+' · '+fmtDate(p.date)}); }
+    else if(k.indexOf('ct:')===0){ var c = bizContacts().find(function(x){ return x.key===k; }); if(c) out.push({key:k, label:c.label}); }
+  });
+  return out;
+}
+function clientMessage(b, st){
+  var biz = DB.settings.businessName || 'ReY Events', P = clientParts(b, st);
   var L = ['*'+biz+' – Booking confirmation*', '', 'Dear '+(b.name||'customer')+',', 'Thank you for booking with us. Here are your event details:', ''];
   P.rows.forEach(function(r){ L.push('*'+r[1]+':* '+r[2]); });
   if(P.res.length){ L.push('', '*Booked for you*'); P.res.forEach(function(r){ L.push('• '+r.group+': '+r.items.map(function(it){ return it.name; }).join(', ')); }); }
@@ -3184,14 +3247,15 @@ function clientMessage(b, hid){
     else if(P.noPays) L.push('• No payment received yet');
     P.sums.forEach(function(r){ L.push(r[1]+': '+r[2]); });
   }
+  if(P.notes.length){ L.push(''); P.notes.forEach(function(n){ L.push('📝 '+n.text); }); }
   if(P.foot) L.push('', 'Thank you for choosing '+biz+'.');
   if(P.contacts.length){ L.push(''); P.contacts.forEach(function(c){ L.push('*'+c.label+':* '+c.value); }); }
   else if(P.foot) L.push('Reply to this message for any questions.');
   L.push('– '+biz);
   return L.join('\n');
 }
-function clientCardHtml(b, hid, editing){
-  var biz = DB.settings.businessName || 'ReY Events', ph = DB.settings.businessPhone || '', P = clientParts(b, hid);
+function clientCardHtml(b, st, editing){
+  var biz = DB.settings.businessName || 'ReY Events', P = clientParts(b, st);
   var x = function(k, label){ return editing ? '<button class="cc-x" data-hide="'+k+'" aria-label="Remove '+esc(label)+'">✕</button>' : ''; };
   var paid = paidSoFarAll(b);
   return '<div class="cconf'+(editing?' editing':'')+'" id="clientCard">' +
@@ -3199,18 +3263,34 @@ function clientCardHtml(b, hid, editing){
     '<div class="cc-body">' +
       P.rows.map(function(r){ return '<div class="cc-row"><span>'+r[1]+'</span><b>'+esc(r[2])+'</b>'+x(r[0], r[1])+'</div>'; }).join('') +
       (P.res.length ? '<div class="cc-h">Booked for you</div>' + P.res.map(function(g){ return '<div class="cc-res"><span>'+esc(g.group)+'</span><div>'+
-        g.items.map(function(it){ return '<i>'+esc(it.name)+(editing ? '<button class="cc-x in" data-hide="res:'+it.id+'" aria-label="Remove '+esc(it.name)+'">✕</button>' : '')+'</i>'; }).join('')+'</div></div>'; }).join('') : '') +
+        g.items.map(function(it){ return '<i>'+esc(it.name)+(editing ? '<button class="cc-x in" data-hide="'+it.key+'" aria-label="Remove '+esc(it.name)+'">✕</button>' : '')+'</i>'; }).join('')+'</div></div>'; }).join('') : '') +
       (P.showPays ? '<div class="cc-h">Payments'+x('sec:payments','the payments section')+'</div>' +
         '<div class="cc-tl">' + (P.pays.length ? P.pays.map(function(p){ return '<div class="cc-tli"><span class="cc-dot"></span><div><b>'+fmtMoney(p.amount)+'</b>'+(p.advance?' · advance':'')+'<small>'+fmtDate(p.date)+(p.method?' · '+esc(p.method):'')+'</small></div>'+x(p.key,'this payment')+'</div>'; }).join('')
           : (P.noPays ? '<div class="cc-tli"><span class="cc-dot off"></span><div>No payment received yet</div></div>' : '')) + '</div>' +
-        ((P.sums.length || P.bar) ? '<div class="cc-sum">' + P.sums.map(function(r){ return '<div'+(r[0]==='sum:balance'?' class="cc-bal"':'')+'><span>'+r[1]+'</span><b>'+r[2]+'</b>'+x(r[0], r[1])+'</div>'; }).join('') +
+        ((P.sums.length || P.bar) ? '<div class="cc-sum">' + P.sums.map(function(r, i){ var first = P.sums.findIndex(function(z){ return z[0]===r[0]; })===i; return '<div'+(r[0]==='sum:balance'?' class="cc-bal"':'')+'><span>'+esc(r[1])+'</span><b>'+r[2]+'</b>'+(first?x(r[0], r[1]):(editing?'<span style="width:34px;flex:none;"></span>':''))+'</div>'; }).join('') +
           (P.bar ? '<div class="cc-barrow"><div class="cc-bar"><i style="width:'+(P.net ? Math.min(100, 100*paid/P.net) : 0)+'%"></i></div>'+x('sum:bar','the progress bar')+'</div>' : '') + '</div>' : '')
       : '') +
+      (P.notes.length ? '<div class="cc-notes">' + P.notes.map(function(n){ return '<div class="cc-note"><span>📝</span><div>'+esc(n.text)+'</div>'+(editing ? '<button class="cc-x" data-note="'+n.key.slice(5)+'" aria-label="Remove note">✕</button>' : '')+'</div>'; }).join('') + '</div>' : '') +
     '</div>' +
     ((P.foot || P.contacts.length) ? '<div class="cc-foot">' + (P.foot ? '<div class="cc-thanks">Thank you for choosing '+esc(biz)+x('foot','the thank-you line')+'</div>' : '') +
       (P.contacts.length ? '<div class="cc-contacts">' + P.contacts.map(function(c){ return '<div class="cc-ct"><span>'+esc(c.label)+'</span><b>'+esc(c.value)+'</b>'+x(c.key, c.label)+'</div>'; }).join('') + '</div>' : '') +
     '</div>' : '') +
   '</div>';
+}
+// The card as a PNG (for sharing to WhatsApp etc.). html2canvas-pro loads only when first needed.
+function loadScriptOnce(src){
+  loadScriptOnce.p = loadScriptOnce.p || {};
+  if(!loadScriptOnce.p[src]) loadScriptOnce.p[src] = new Promise(function(ok, no){ var sc = document.createElement('script'); sc.src = src; sc.onload = ok; sc.onerror = function(){ delete loadScriptOnce.p[src]; no(new Error('load')); }; document.head.appendChild(sc); });
+  return loadScriptOnce.p[src];
+}
+function cardToBlob(el){
+  return loadScriptOnce('/vendor/html2canvas-pro.min.js').then(function(){
+    return (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve());
+  }).then(function(){
+    return window.html2canvas(el, {backgroundColor:'#ffffff', scale: Math.min(3, Math.max(2, window.devicePixelRatio||2)), useCORS:true, logging:false});
+  }).then(function(cv){
+    return new Promise(function(ok, no){ cv.toBlob(function(b){ b ? ok(b) : no(new Error('blob')); }, 'image/png'); });
+  });
 }
 function waNumber(p){ var d = String(p||'').replace(/\D/g,''); if(d.length===10) d = '91'+d; if(d.length===11 && d[0]==='0') d = '91'+d.slice(1); return d.length>=11 ? d : ''; }
 function copyText(t){
@@ -3219,44 +3299,97 @@ function copyText(t){
 }
 function openClientConfirmation(id){
   var b = DB.bookings.find(function(x){ return x.id===id; }); if(!b) return;
-  var hid = {}, editing = false, textTouched = false, wa = waNumber(b.phone), noRes = !sharedResources(b).length;
+  var st = cardState(b), editing = false, textTouched = false, wa = waNumber(b.phone), isCard = true;
+  var first = String(b.name||'').split(' ')[0] || 'client';
   var body =
     '<div class="seg2" role="tablist"><button class="on" id="ccTabCard" role="tab">Snapshot</button><button id="ccTabText" role="tab">Message</button></div>' +
-    '<div id="ccCardWrap"><div class="cc-tools"><button class="btn ghost sm" id="ccEdit">Edit card</button><button class="btn ghost sm" id="ccReset" style="display:none;">Show all</button></div>' +
-      '<div id="ccCardHost"></div><div class="hint" id="ccHint" style="margin-top:10px;">Take a screenshot of the card and send it to the client. Tap <b>Edit card</b> to remove anything you don’t want on it.</div></div>' +
+    '<div id="ccCardWrap"><div class="cc-tools"><button class="btn ghost sm" id="ccEdit">Edit card</button><button class="btn ghost sm" id="ccReset" style="display:none;">Reset card</button></div>' +
+      '<div id="ccCardHost"></div><div id="ccAddHost"></div><div class="hint" id="ccHint" style="margin-top:10px;"></div></div>' +
     '<div id="ccTextWrap" style="display:none;"><textarea id="ccText" rows="16" style="font-size:13px;line-height:1.45;"></textarea>' +
-      '<div class="hint">Lines removed from the card are left out here too. You can still edit the text before copying. *Stars* show as bold in WhatsApp.</div></div>' +
-    (noRes ? '<div class="hint" style="margin-top:8px;">No items on this booking are marked “share with client”. Mark them under Resources to list them here.</div>' : '');
-  var foot = '<button class="btn ghost" id="ccCopy">Copy message</button>' +
-    (wa ? '<a class="btn primary" id="ccWa" target="_blank" rel="noopener" href="#">WhatsApp '+esc(String(b.name||'').split(' ')[0]||'client')+'</a>' : '') +
-    (navigator.share ? '<button class="btn ghost" id="ccShare">Share…</button>' : '');
+      '<div class="hint">Matches the card (removed lines are left out, added ones included). You can still edit the text before sending. *Stars* show as bold in WhatsApp.</div></div>';
+  var foot = '<div id="ccFoot" style="display:flex;gap:8px;width:100%;"></div>';
   openSheet('Confirmation for client', body, foot);
-  var host = document.getElementById('ccCardHost'), ta = document.getElementById('ccText');
-  function render(){
-    host.innerHTML = clientCardHtml(b, hid, editing);
-    if(!textTouched) ta.value = clientMessage(b, hid);
-    var n = Object.keys(hid).length;
-    document.getElementById('ccEdit').textContent = editing ? 'Done' : 'Edit card';
-    document.getElementById('ccReset').style.display = n ? '' : 'none';
-    document.getElementById('ccReset').textContent = 'Show all ('+n+' hidden)';
-    document.getElementById('ccHint').innerHTML = editing ? 'Tap ✕ to remove a line. Tap <b>Done</b> before taking the screenshot.' : 'Take a screenshot of the card and send it to the client. Tap <b>Edit card</b> to remove anything you don’t want on it.';
+  var host = document.getElementById('ccCardHost'), addHost = document.getElementById('ccAddHost'), ta = document.getElementById('ccText');
+  var save = function(){ b.card = {hid:st.hid, add:st.add, notes:st.notes}; saveData(); };
+  function renderFoot(){
+    var f = document.getElementById('ccFoot');
+    if(isCard){
+      f.innerHTML = '<button class="btn ghost" id="ccDl">Download</button>' +
+        '<button class="btn primary" id="ccWa">'+(navigator.share ? 'WhatsApp / Share' : 'Download & open WhatsApp')+'</button>';
+      document.getElementById('ccDl').onclick = function(){ shareCard('download'); };
+      document.getElementById('ccWa').onclick = function(){ shareCard(navigator.share ? 'share' : 'wa'); };
+    } else {
+      f.innerHTML = '<button class="btn ghost" id="ccCopy">Copy</button>' +
+        (wa ? '<a class="btn primary" id="ccWaT" target="_blank" rel="noopener" href="#">WhatsApp '+esc(first)+'</a>' : '') +
+        (navigator.share ? '<button class="btn ghost" id="ccShareT">Share…</button>' : '');
+      document.getElementById('ccCopy').onclick = function(){ copyText(ta.value).then(function(){ toast('Message copied'); }, function(){ toast('Select the text and copy it'); }); };
+      var w = document.getElementById('ccWaT'); if(w) w.onclick = function(){ w.href = 'https://wa.me/'+wa+'?text='+encodeURIComponent(ta.value); };
+      var s2 = document.getElementById('ccShareT'); if(s2) s2.onclick = function(){ navigator.share({text: ta.value}).catch(function(){}); };
+    }
   }
-  host.onclick = function(e){ var t = e.target.closest('[data-hide]'); if(!t) return; hid[t.getAttribute('data-hide')] = true; render(); };
+  function render(){
+    host.innerHTML = clientCardHtml(b, st, editing);
+    if(!textTouched) ta.value = clientMessage(b, st);
+    var changed = Object.keys(st.hid).length + Object.keys(st.add).length + st.notes.length;
+    document.getElementById('ccEdit').textContent = editing ? 'Done' : 'Edit card';
+    document.getElementById('ccReset').style.display = changed ? '' : 'none';
+    if(editing){
+      var opts = cardAddable(b, st);
+      addHost.innerHTML = '<div class="cc-add"><div class="cc-add-h">Add to the card</div>' +
+        (opts.length ? '<div class="chipwrap">' + opts.map(function(o){ return '<button type="button" class="chip" data-add="'+esc(o.key)+'">+ '+esc(o.label)+'</button>'; }).join('') + '</div>' : '<div class="hint" style="margin:0 0 8px;">Everything available is already on the card.</div>') +
+        '<div style="display:flex;gap:8px;margin-top:10px;"><input type="text" id="ccNote" placeholder="Add your own line, e.g. Please keep 2 power points ready" style="flex:1;"><button class="btn ghost sm" id="ccNoteAdd" style="flex:none;width:auto;">Add</button></div></div>';
+      document.getElementById('ccNoteAdd').onclick = function(){ var v = document.getElementById('ccNote').value.trim(); if(!v) return; st.notes.push(v); save(); render(); };
+      document.getElementById('ccNote').onkeydown = function(e){ if(e.key==='Enter'){ e.preventDefault(); document.getElementById('ccNoteAdd').click(); } };
+    } else addHost.innerHTML = '';
+    document.getElementById('ccHint').innerHTML = editing ? 'Tap ✕ to remove a line, or add items below. Changes are kept for this booking. Tap <b>Done</b> when finished.'
+      : 'Tap <b>WhatsApp / Share</b> to send this card as a picture (choose WhatsApp, then the client). <b>Edit card</b> lets you remove or add items.';
+  }
+  host.onclick = function(e){
+    var t = e.target.closest('[data-hide]');
+    if(t){ var k = t.getAttribute('data-hide'); delete st.add[k]; st.hid[k] = true; save(); render(); return; }
+    var n = e.target.closest('[data-note]');
+    if(n){ st.notes.splice(Number(n.getAttribute('data-note')), 1); save(); render(); }
+  };
+  addHost.onclick = function(e){
+    var t = e.target.closest('[data-add]'); if(!t) return;
+    var k = t.getAttribute('data-add'); delete st.hid[k];
+    var isDefault = cardResources(b).some(function(r){ return r.key===k && r.def; }) || !/^(row:phone|row:end|row:bookedon|row:ref|row:notes|sum:amount|res:|cus:)/.test(k);
+    if(!isDefault) st.add[k] = true;
+    save(); render();
+  };
   document.getElementById('ccEdit').onclick = function(){ editing = !editing; render(); };
-  document.getElementById('ccReset').onclick = function(){ hid = {}; render(); };
+  document.getElementById('ccReset').onclick = function(){ st = {hid:{}, add:{}, notes:[]}; save(); render(); };
   ta.oninput = function(){ textTouched = true; };
   function tab(card){
+    isCard = card;
     document.getElementById('ccTabCard').classList.toggle('on', card); document.getElementById('ccTabText').classList.toggle('on', !card);
     document.getElementById('ccCardWrap').style.display = card ? '' : 'none'; document.getElementById('ccTextWrap').style.display = card ? 'none' : '';
+    renderFoot();
   }
   document.getElementById('ccTabCard').onclick = function(){ tab(true); };
   document.getElementById('ccTabText').onclick = function(){ tab(false); };
-  document.getElementById('ccCopy').onclick = function(){ copyText(ta.value).then(function(){ toast('Message copied'); }, function(){ tab(false); toast('Select the text and copy it'); }); };
-  var waBtn = document.getElementById('ccWa');
-  if(waBtn) waBtn.onclick = function(){ waBtn.href = 'https://wa.me/'+wa+'?text='+encodeURIComponent(ta.value); };
-  var sh = document.getElementById('ccShare');
-  if(sh) sh.onclick = function(){ navigator.share({text: ta.value}).catch(function(){}); };
-  render();
+  // Snapshot tab: send the card itself as a picture.
+  function shareCard(how){
+    var wasEditing = editing; if(editing){ editing = false; render(); }
+    var btn = document.getElementById(how==='download' ? 'ccDl' : 'ccWa'), label = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Preparing picture…';
+    var fname = 'Booking_'+String(b.name||'client').replace(/[^\w]+/g,'_')+'_'+(b.eventDate||'')+'.png';
+    var done = function(){ btn.disabled = false; btn.textContent = label; if(wasEditing){ editing = true; render(); } };
+    cardToBlob(document.getElementById('clientCard')).then(function(blob){
+      var file = new File([blob], fname, {type:'image/png'});
+      var download = function(){ var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fname; document.body.appendChild(a); a.click(); setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1500); };
+      if(how==='share' && navigator.canShare && navigator.canShare({files:[file]})){
+        return navigator.share({files:[file], title:'Booking confirmation – '+(b.name||'')}).catch(function(){}).then(done);
+      }
+      download();
+      if(how==='wa' || how==='share'){
+        toast('Picture saved — attach it in WhatsApp');
+        if(wa) window.open('https://wa.me/'+wa, '_blank', 'noopener');
+      } else toast('Picture downloaded');
+      done();
+    }).catch(function(){ done(); toast('Couldn\'t make the picture — take a screenshot instead'); });
+  }
+  tab(true); render();
 }
 
 /* ---- Teaser poster: a party background drawn on a canvas, with the event details on top. ---- */
@@ -3957,17 +4090,21 @@ function openResGroupForm(key){
     '<div class="field"><label>Group name</label><input type="text" id="rgName" placeholder="e.g. Lighting, Dancers, Special effects" value="'+esc(g?g.label:'')+'"></div>' +
     '<div class="field"><label>On a booking, items in this group count as</label>' + chips('rgAlloc', RES_ALLOC.map(function(a){return a.label;}), allocLabel) +
     '<div class="hint">Equipment and transport feed the margin and coverage numbers on the Insights pages.</div></div>' +
+    '<div class="field"><label>On the client confirmation, show</label>' + chips('rgCard', ['All items on the booking','Only items marked “share with client”'], groupCardAll(g || {alloc:'other'}) ? 'All items on the booking' : 'Only items marked “share with client”') +
+    '<div class="hint">Packages show all their items by default. Either way, you can add or remove anything when you edit the card.</div></div>' +
     (g ? '<div class="hint">'+n+' item'+(n===1?'':'s')+' in this group.'+(n?' Move or delete them to delete the group.':'')+'</div>' : '');
   var foot = (g && !n && resGroups().length>1 ? '<button class="btn danger" id="rgDelBtn">Delete group</button>' : '') +
     '<button class="btn primary" id="rgSaveBtn">'+(g?'Save group':'Create group')+'</button>';
   openSheet(g?'Edit group':'New group', body, foot);
   wireChips('rgAlloc', false, function(){});
+  wireChips('rgCard', false, function(){});
   document.getElementById('rgSaveBtn').onclick = function(){
     var name = document.getElementById('rgName').value.trim();
     if(!name){ toast('Enter a group name'); return; }
     if(resGroups().some(function(x){ return x!==g && x.label.toLowerCase()===name.toLowerCase(); })){ toast('There is already a group with that name'); return; }
     var al = getChipValue('rgAlloc', false); if(!al){ toast('Pick how the items count on a booking'); return; }
     var alloc = RES_ALLOC.find(function(a){ return a.label===al; }).key;
+    var cardMode = /^All/.test(getChipValue('rgCard', false)||'') ? 'all' : 'marked';
     if(g){
       if(g.alloc!==alloc){ // move this group's picks into the right booking list
         var from = (RES_ALLOC.find(function(a){return a.key===g.alloc;})||RES_ALLOC[2]).field, to = RES_ALLOC.find(function(a){return a.key===alloc;}).field;
@@ -3978,8 +4115,8 @@ function openResGroupForm(key){
           b[to] = (b[to]||[]).concat(moved.filter(function(x){ return (b[to]||[]).indexOf(x)<0; }));
         });
       }
-      g.label = name; g.alloc = alloc;
-    } else resGroups().push({key:uid('GRP'), label:name, alloc:alloc});
+      g.label = name; g.alloc = alloc; g.card = cardMode;
+    } else resGroups().push({key:uid('GRP'), label:name, alloc:alloc, card:cardMode});
     saveData(); closeSheet(); renderResources(); toast('Group saved');
   };
   var del = document.getElementById('rgDelBtn');
