@@ -63,7 +63,9 @@ function nowIso(){ return new Date().toISOString(); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
 function fmtDate(d){ if(!d) return '—'; var dt=new Date(d+'T00:00:00'); if(isNaN(dt)) return d; return dt.toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'}); }
 function fmtDateShort(d){ if(!d) return '—'; var dt=new Date(d+'T00:00:00'); if(isNaN(dt)) return d; return dt.toLocaleDateString('en-IN',{day:'numeric',month:'short'}); }
-function fmtDateTime(iso){ if(!iso) return '—'; var dt=new Date(iso); return dt.toLocaleDateString('en-IN',{day:'numeric',month:'short'}) + ', ' + dt.toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}); }
+function fmtDateTime(iso){ if(!iso) return '—'; var dt=new Date(iso), tz = (typeof bizTz==='function') ? bizTz() : undefined;
+  try{ return dt.toLocaleDateString('en-IN',{day:'numeric',month:'short',timeZone:tz}) + ', ' + dt.toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit',timeZone:tz}); }
+  catch(e){ return dt.toLocaleDateString('en-IN',{day:'numeric',month:'short'}) + ', ' + dt.toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}); } }
 function fmtMoney(n){ n = Number(n)||0; return (n<0?'-':'') + '₹' + Math.abs(n).toLocaleString('en-IN',{maximumFractionDigits:0}); }
 function initials(name){ if(!name) return '?'; var parts=name.trim().split(/\s+/); return (parts[0][0]+(parts[1]?parts[1][0]:'')).toUpperCase(); }
 function localDateTimeStr(d){ function z(n){return (n<10?'0':'')+n;} return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate())+'T'+z(d.getHours())+':'+z(d.getMinutes()); }
@@ -92,6 +94,39 @@ function dateInTz(d, tz){
   catch(e){ return localDateTimeStr(d).slice(0,10); }
 }
 function clamp(n,a,b){ return Math.max(a,Math.min(b,n)); }
+/* ---- Follow-up times are wall-clock times in the business's timezone (More → Calendar → "Event times are
+   in"), so an IST business sees and sets IST times on any phone. New follow-ups default to the
+   "Default follow-up time" set there (10:00 unless changed), whatever time of day the event is. ---- */
+function bizTz(){ return (typeof DB!=='undefined' && DB && DB.settings && DB.settings.calendar && DB.settings.calendar.timezone) || browserTz(); }
+function followupDefaultTime(){ var t = DB && DB.settings && DB.settings.calendar && DB.settings.calendar.followupTime; return /^\d{2}:\d{2}$/.test(t||'') ? t : '10:00'; }
+function timeInTz(d, tz){
+  try{ var p = {}; new Intl.DateTimeFormat('en-GB',{timeZone:tz, hourCycle:'h23', hour:'2-digit', minute:'2-digit'}).formatToParts(d).forEach(function(x){ p[x.type] = x.value; }); return p.hour+':'+p.minute; }
+  catch(e){ return localDateTimeStr(d).slice(11,16); }
+}
+function addDaysStr(ds, n){ var p = ds.split('-').map(Number), d = new Date(Date.UTC(p[0], p[1]-1, p[2] + n)); return d.toISOString().slice(0,10); }
+function todayInBiz(){ return dateInTz(new Date(), bizTz()); }
+// date "YYYY-MM-DD" + time "HH:MM" in the business timezone -> ISO instant
+function bizDateTimeToIso(ds, ts){ return zonedTimeToDate(ds, ts || followupDefaultTime(), bizTz()).toISOString(); }
+// Date + time boxes for a follow-up, with quick-pick days. dateVal '' = no follow-up (when optional).
+function fuWhenHtml(pfx, dateVal, timeVal, optional){
+  var today = todayInBiz();
+  var quick = [['Tomorrow',1],['In 2 days',2],['In 3 days',3],['Next week',7]];
+  return '<div class="field"><label>Remind me on'+(optional?' <span style="opacity:.6">(optional)</span>':'')+'</label>' +
+    '<div style="display:flex;gap:8px;"><input type="date" id="'+pfx+'Day" value="'+esc(dateVal||'')+'" min="'+today+'" style="flex:1.4;"><input type="time" id="'+pfx+'Time" value="'+esc(timeVal||followupDefaultTime())+'" style="flex:1;"></div>' +
+    '<div class="chipwrap" style="margin-top:8px;">'+quick.map(function(q){ return '<button type="button" class="chip" data-days="'+q[1]+'">'+q[0]+'</button>'; }).join('')+'</div>' +
+    '<div class="hint">Time is '+esc(bizTz())+' time. New reminders start at your default follow-up time ('+fmtTime(followupDefaultTime())+'), set in More → Calendar.</div></div>';
+}
+function wireFuWhen(pfx, onChange){
+  var day = document.getElementById(pfx+'Day'), tm = document.getElementById(pfx+'Time');
+  day.parentNode.parentNode.querySelectorAll('[data-days]').forEach(function(b){
+    b.onclick = function(){ day.value = addDaysStr(todayInBiz(), Number(b.dataset.days)); if(!tm.value) tm.value = followupDefaultTime(); if(onChange) onChange(); };
+  });
+  [day, tm].forEach(function(el){ el.addEventListener('input', function(){ if(onChange) onChange(); }); el.addEventListener('change', function(){ if(onChange) onChange(); }); });
+}
+function readFuWhen(pfx){
+  var d = document.getElementById(pfx+'Day').value, t = document.getElementById(pfx+'Time').value || followupDefaultTime();
+  return d ? bizDateTimeToIso(d, t) : '';
+}
 function daysBetween(a,b){ return Math.round((new Date(b)-new Date(a))/86400000); }
 
 function toast(msg){
@@ -181,7 +216,7 @@ function defaultData(){
     inquiries: [], followups: [], bookings: [], resources: [], expenses: [],
     settings: {
       expenseTypes: DEFAULT_EXPENSE_TYPES.slice(),
-      calendar: {method:'google', account:'', timezone: browserTz(), defaultDurationHrs: 5},
+      calendar: {method:'google', account:'', timezone: browserTz(), defaultDurationHrs: 5, followupTime: '10:00'},
       businessName: 'ReY Events Chennai', ownerName: '',
       equipmentTotalInvestment: 800000, equipmentCycleYears: 4, equipmentAlreadyRecovered: 0, equipmentAcquiredYear: 2015,
       transportTotalInvestment: 1100000, transportCycleYears: 7, transportAlreadyRecovered: 0, transportAcquiredYear: 2024,
@@ -1236,6 +1271,31 @@ function clientNameFieldHtml(pfx, name){
   '</div>';
 }
 function cleanPhone(t){ return String(t||'').replace(/[^\d+]/g,'').replace(/^00/,'+'); }
+/* ---- AutoFill guard. iPhone "AutoFill → Contacts" fills boxes by guessing from their labels: it puts the
+   contact's name into "Party hall / venue name" and the same number into every phone box. Undo just those
+   two mistakes as they happen (and again when saving). ---- */
+function samePhone(a, b){ var x = String(a||'').replace(/\D/g,'').slice(-10); return !!x && x.length>=6 && x===String(b||'').replace(/\D/g,'').slice(-10); }
+function altPhoneOf(pfx){
+  var alt = document.getElementById(pfx+'AltPhone'), ph = document.getElementById(pfx+'Phone');
+  var v = alt ? alt.value.trim() : '';
+  return samePhone(v, ph && ph.value) ? '' : v;
+}
+function wireAutofillGuard(pfx, hallId){
+  var nameEl = document.getElementById(pfx+'Name'), ph = document.getElementById(pfx+'Phone'), alt = document.getElementById(pfx+'AltPhone'), hall = document.getElementById(hallId);
+  var hallTyped = false, lastNote = 0;
+  if(hall){ hall.setAttribute('autocomplete','off'); hall.setAttribute('name','venue_hall'); hall.addEventListener('keydown', function(){ hallTyped = true; }); }
+  if(alt){ alt.setAttribute('autocomplete','off'); alt.setAttribute('name','second_number'); }
+  if(nameEl) nameEl.setAttribute('autocomplete','name');
+  if(ph) ph.setAttribute('autocomplete','tel');
+  var check = function(){
+    var fixed = [];
+    if(alt && ph && alt.value.trim() && samePhone(alt.value, ph.value)){ alt.value = ''; fixed.push('the alternate number (same as the phone)'); }
+    if(hall && nameEl && !hallTyped && hall.value.trim() && hall.value.trim().toLowerCase()===nameEl.value.trim().toLowerCase()){ hall.value = ''; fixed.push('the party hall (it had the client\'s name)'); }
+    if(fixed.length && Date.now()-lastNote > 1500){ lastNote = Date.now(); toast('AutoFill: cleared '+fixed.join(' and ')); }
+  };
+  var later = function(){ setTimeout(check, 60); };
+  [nameEl, ph, alt, hall].forEach(function(el){ if(el){ el.addEventListener('input', later); el.addEventListener('change', later); el.addEventListener('blur', later); } });
+}
 function wireContactPicker(pfx){
   var btn = document.getElementById(pfx+'PickContact');
   if(!btn) return;
@@ -1896,7 +1956,7 @@ function openInquiryForm(prefill, editId){
     '<div class="field"><label>Phone</label><input type="tel" id="fPhone" placeholder="10-digit mobile" value="'+esc(f.phone)+'"></div>' +
     '<div class="field"><label>Alternate contact <span style="opacity:.6">(optional)</span></label><input type="tel" id="fAltPhone" value="'+esc(f.altPhone)+'"></div>' +
     '<div class="field"><label>Email <span style="opacity:.6">(optional)</span></label><input type="text" id="fEmail" placeholder="name@example.com" value="'+esc(f.email)+'"></div>' +
-    '<div class="field"><label>Party hall / venue name <span style="opacity:.6">(optional)</span></label><input type="text" id="fPartyHall" placeholder="e.g. Sri Lakshmi Mahal" value="'+esc(f.partyHall)+'"></div>' +
+    '<div class="field"><label>Party hall / venue <span style="opacity:.6">(optional)</span></label><input type="text" id="fPartyHall" placeholder="e.g. Sri Lakshmi Mahal" value="'+esc(f.partyHall)+'"></div>' +
     locationPickerHtml('f', f.location, f.area) +
     '<div class="field"><label>Event type</label>' + chips('fEventType', EVENT_TYPES, etSel) +
       otherBox('fEventTypeOther', 'Type the event type', etSel==='Other') + '</div>' +
@@ -1911,7 +1971,7 @@ function openInquiryForm(prefill, editId){
     slotPickerHtml('fEv', 'Event start time', f.eventSlot, f.eventTime, true) +
     '<div id="conflictBox"></div>' +
     (editing ? '' : '<div class="section-title" style="margin-top:6px;">Follow-up reminder <span style="opacity:.6;text-transform:none;font-weight:600;">(optional)</span></div>' +
-    '<div class="field"><label>Remind me on</label><input type="datetime-local" id="fFollowupAt" value=""></div>' +
+    fuWhenHtml('fFu', '', followupDefaultTime(), true) +
     '<div class="field"><label>Reminder note <span style="opacity:.6">(optional)</span></label><input type="text" id="fFollowupNote" placeholder="e.g. Call back with quote"></div>' +
     '<div id="fCalLinkWrap" style="display:none;margin:-6px 0 14px;"><button type="button" class="btn ghost sm" id="fCalLink">Add reminder to calendar</button></div>') +
     (ownBooking ? '<div class="hint" style="margin-bottom:14px;">This inquiry has a booking. Name, phone, venue, location, event type and channel changes are copied to the booking too.</div>' : '') +
@@ -1922,6 +1982,7 @@ function openInquiryForm(prefill, editId){
   if(chOther) document.getElementById('fChannelOther').value = chOther;
   wireLocationPicker('f');
   wireContactPicker('f');
+  wireAutofillGuard('f', 'fPartyHall');
   wireSlotPicker('fEv');
   if(editing && editing.status==='lost') wireLostReason('fl', editing.lostReason);
   wireChips('fEventType', false, function(){});
@@ -1989,19 +2050,18 @@ function openInquiryForm(prefill, editId){
   checkFormConflict();
 
   function syncCalLink(){
-    if(!document.getElementById('fFollowupAt')) return;
-    var at = document.getElementById('fFollowupAt').value;
+    if(!document.getElementById('fFuDay')) return;
+    var at = readFuWhen('fFu');
     var wrap = document.getElementById('fCalLinkWrap');
     if(!at){ wrap.style.display = 'none'; return; }
     var note = document.getElementById('fFollowupNote').value.trim();
     var nm = document.getElementById('fName').value.trim() || 'Inquiry';
-    var ev = followupCalEvent({dueAt: new Date(at).toISOString(), note: note}, nm);
+    var ev = followupCalEvent({dueAt: at, note: note}, nm);
     document.getElementById('fCalLink').onclick = function(){ openCalendarEvent(ev); };
     wrap.style.display = '';
   }
   if(!editing){
-    document.getElementById('fFollowupAt').addEventListener('input', syncCalLink);
-    document.getElementById('fFollowupAt').addEventListener('change', syncCalLink);
+    wireFuWhen('fFu', syncCalLink);
     document.getElementById('fFollowupNote').addEventListener('input', syncCalLink);
     document.getElementById('fName').addEventListener('input', syncCalLink);
   }
@@ -2056,7 +2116,7 @@ function openInquiryForm(prefill, editId){
       var clientId = resolveClientId(), ref = referral();
       if(editing){
         editing.inquiryDate = inquiryDate; editing.name = name; editing.phone = phone;
-        editing.altPhone = document.getElementById('fAltPhone').value.trim();
+        editing.altPhone = altPhoneOf('f');
         editing.email = document.getElementById('fEmail').value.trim();
         editing.location = location; editing.area = area; editing.partyHall = partyHall;
         editing.eventType = eventType; editing.channel = channel; editing.inquiryType = inquiryType;
@@ -2073,11 +2133,11 @@ function openInquiryForm(prefill, editId){
         toast('Inquiry updated');
         return;
       }
-      var followupAt = document.getElementById('fFollowupAt').value;
+      var followupAt = readFuWhen('fFu');
       var rec = {
         id: uid('INQ'), createdAt: nowIso(),
         inquiryDate: inquiryDate || todayStr(),
-        name:name, phone:phone, altPhone: document.getElementById('fAltPhone').value.trim(),
+        name:name, phone:phone, altPhone: altPhoneOf('f'),
         email: document.getElementById('fEmail').value.trim(),
         location: location, area: area, partyHall: partyHall,
         eventType: eventType,
@@ -2089,7 +2149,7 @@ function openInquiryForm(prefill, editId){
       };
       DB.inquiries.push(rec);
       if(followupAt){
-        DB.followups.push({id:uid('FU'), inquiryId:rec.id, dueAt:new Date(followupAt).toISOString(),
+        DB.followups.push({id:uid('FU'), inquiryId:rec.id, dueAt:followupAt,
           note: document.getElementById('fFollowupNote').value.trim(), done:false, createdAt:nowIso()});
         maybeAskNotifPermission();
       }
@@ -2248,7 +2308,9 @@ function editLostReason(id){ openLostReasonModal(id, true); }
 /* ---- Follow-up form (new, or edit an existing one when fid is given) ---- */
 function openFollowupForm(inquiryId, fid, backTo){
   var editing = fid ? DB.followups.find(function(x){return x.id===fid;}) : null;
-  var defStr = editing ? localDateTimeStr(new Date(editing.dueAt)) : localDateTimeStr(new Date(Date.now()+24*3600000));
+  var tz = bizTz();
+  var defDay = editing ? dateInTz(new Date(editing.dueAt), tz) : addDaysStr(todayInBiz(), 1);
+  var defTime = editing ? timeInTz(new Date(editing.dueAt), tz) : followupDefaultTime();
   var i0 = DB.inquiries.find(function(x){return x.id===inquiryId;});
   // backTo: a booking id → back to that booking; 'close' → just close (opened from a list); else → the inquiry
   function back(){
@@ -2259,7 +2321,7 @@ function openFollowupForm(inquiryId, fid, backTo){
   }
   var body =
     (i0 ? '<div class="hint" style="margin-bottom:14px;">For <b>'+esc(i0.name)+'</b> · '+esc(i0.eventType||'')+' · '+fmtDate(i0.eventDate)+'</div>' : '') +
-    '<div class="field"><label>Remind me on</label><input type="datetime-local" id="fuDate" value="'+defStr+'"></div>' +
+    fuWhenHtml('fu', defDay, defTime, false) +
     '<div class="field"><label>Note <span style="opacity:.6">(optional)</span></label><textarea id="fuNote" placeholder="e.g. Call back with revised quote">'+esc(editing?editing.note:'')+'</textarea></div>' +
     (editing ? '<div class="field"><label>Status</label>' + chips('fuDone', ['Pending','Done'], editing.done?'Done':'Pending') + '</div>' : '') +
     '<div id="fuCalLinkWrap" style="display:none;margin:-6px 0 14px;gap:8px;flex-wrap:wrap;"><button type="button" class="btn ghost sm" id="fuCalLink">Add reminder to calendar</button>' +
@@ -2270,33 +2332,32 @@ function openFollowupForm(inquiryId, fid, backTo){
   openSheet(editing ? 'Edit Follow-up' : 'Set Follow-up', body, foot);
   if(editing) wireChips('fuDone', false, function(){});
   function syncFuCalLink(){
-    var at = document.getElementById('fuDate').value;
+    var at = readFuWhen('fu');
     var wrap = document.getElementById('fuCalLinkWrap');
     if(!at){ wrap.style.display = 'none'; return; }
     var note = document.getElementById('fuNote').value.trim();
-    var ev = followupCalEvent({dueAt:new Date(at).toISOString(), note:note}, i0 ? i0.name : 'Inquiry');
+    var ev = followupCalEvent({dueAt:at, note:note}, i0 ? i0.name : 'Inquiry');
     document.getElementById('fuCalLink').onclick = function(){ openCalendarEvent(ev); };
     var editBtn = document.getElementById('fuCalEdit');
     // While editing, "Edit" goes to the day the reminder is saved on (where its existing entry is).
     if(editBtn) editBtn.onclick = function(){ openGoogleDay(calEventDay(editing ? {start:new Date(editing.dueAt)} : ev)); };
     wrap.style.display = 'flex';
   }
-  document.getElementById('fuDate').addEventListener('input', syncFuCalLink);
-  document.getElementById('fuDate').addEventListener('change', syncFuCalLink);
+  wireFuWhen('fu', syncFuCalLink);
   document.getElementById('fuNote').addEventListener('input', syncFuCalLink);
   syncFuCalLink();
   document.getElementById('fuSaveBtn').onclick = function(){
-    var dt = document.getElementById('fuDate').value;
-    if(!dt){ toast('Pick a date & time'); return; }
+    var dt = readFuWhen('fu');
+    if(!dt){ toast('Pick a date'); return; }
     var note = document.getElementById('fuNote').value.trim();
     if(editing){
-      editing.dueAt = new Date(dt).toISOString(); editing.note = note;
+      editing.dueAt = dt; editing.note = note;
       editing.done = getChipValue('fuDone', false)==='Done';
       editing.updatedAt = nowIso();
       if(!editing.done) delete notifiedIds[editing.id];
     } else {
       var i = DB.inquiries.find(function(x){return x.id===inquiryId;});
-      DB.followups.push({id:uid('FU'), inquiryId:inquiryId, dueAt:new Date(dt).toISOString(), note:note, done:false, createdAt:nowIso()});
+      DB.followups.push({id:uid('FU'), inquiryId:inquiryId, dueAt:dt, note:note, done:false, createdAt:nowIso()});
       maybeAskNotifPermission();
     }
     saveData();
@@ -2567,7 +2628,7 @@ function calLabel(){ var m = (DB.settings.calendar||{}).method; return m==='ics'
 function followupCalEvent(f, inquiryName){
   var tz = (DB.settings.calendar||{}).timezone || browserTz();
   return {title:'Follow up: '+(inquiryName||'Inquiry'), details: f.note || 'Follow-up reminder from ReY Events Manager',
-    date: dateInTz(new Date(f.dueAt), tz), startTime:'10:00', endTime:'10:30'};
+    date: dateInTz(new Date(f.dueAt), tz), startTime: timeInTz(new Date(f.dueAt), tz), endTime: timeInTz(new Date(new Date(f.dueAt).getTime()+30*60000), tz)};
 }
 
 var ALLOC_OTHER = '__other';
@@ -2701,7 +2762,7 @@ function openBookingEditForm(id){
     '<div class="field"><label>Alternate contact <span style="opacity:.6">(optional)</span></label><input type="tel" id="beAltPhone" value="'+esc(b.altPhone||'')+'"></div>' +
     clientPickerHtml('beCli', 'Client ID', 'The client this booking belongs to. Create a new ID, or pick from the closest matches to the name and phone above. The inquiry is updated too.') +
     '<div class="field"><label>Event type</label>' + chips('beEventType', EVENT_TYPES, etSel) + otherBox('beEventTypeOther', 'Type the event type', etSel==='Other') + '</div>' +
-    '<div class="field"><label>Party hall / venue name <span style="opacity:.6">(optional)</span></label><input type="text" id="beHall" value="'+esc(b.partyHall||'')+'"></div>' +
+    '<div class="field"><label>Party hall / venue <span style="opacity:.6">(optional)</span></label><input type="text" id="beHall" value="'+esc(b.partyHall||'')+'"></div>' +
     locationPickerHtml('be', b.location, b.area) +
     '<div class="field"><label>Booking date</label><input type="date" id="beBkDate" value="'+esc(b.bookingDate||'')+'"></div>' +
     '<div class="field"><label>Event date</label><input type="date" id="beDate" value="'+esc(b.eventDate)+'"></div>' +
@@ -2720,6 +2781,7 @@ function openBookingEditForm(id){
   wireChips('beStatus', false, function(){});
   wireLocationPicker('be');
   wireContactPicker('be');
+  wireAutofillGuard('be', 'beHall');
   wireSlotPicker('be');
   var beNameEl = document.getElementById('beName'), bePhoneEl = document.getElementById('bePhone');
   var beCli = wireClientPicker('beCli', {
@@ -2748,7 +2810,7 @@ function openBookingEditForm(id){
     if(loc.error){ toast(loc.error); return; }
     if(!beCli.sel){ toast('Pick the client ID, or create a new one'); return; }
     b.clientId = beCli.sel==='__new' ? nextClientId() : beCli.sel;
-    b.name = name; b.phone = document.getElementById('bePhone').value.trim(); b.altPhone = document.getElementById('beAltPhone').value.trim();
+    b.name = name; b.phone = document.getElementById('bePhone').value.trim(); b.altPhone = altPhoneOf('be');
     b.eventType = eventType; b.partyHall = document.getElementById('beHall').value.trim();
     b.location = loc.location; b.area = loc.area;
     b.bookingDate = document.getElementById('beBkDate').value || b.bookingDate;
@@ -4347,7 +4409,9 @@ function calendarSettingsHtml(){
       '<div class="field" style="margin-bottom:12px;"><label>Add events using</label>' + chips('calMethod', CAL_METHODS.map(function(m){return m.label;}), (CAL_METHODS.find(function(m){return m.key===c.method;})||CAL_METHODS[0]).label) + '</div>' +
       '<div class="field" style="margin-bottom:12px;"><label>Google account email <span style="opacity:.6">(optional)</span></label><input type="text" id="calAccount" placeholder="you@gmail.com" value="'+esc(c.account||'')+'"></div>' +
       '<div class="field" style="margin-bottom:12px;"><label>Event times are in</label><select id="calTz">'+tzs.map(function(z){return '<option'+(z===c.timezone?' selected':'')+'>'+esc(z)+'</option>';}).join('')+'</select></div>' +
-      '<div class="field" style="margin-bottom:8px;"><label>Default event length when no end time (hours)</label><input type="number" id="calDur" min="1" max="24" value="'+(Number(c.defaultDurationHrs)||5)+'"></div>' +
+      '<div class="field" style="margin-bottom:12px;"><label>Default event length when no end time (hours)</label><input type="number" id="calDur" min="1" max="24" value="'+(Number(c.defaultDurationHrs)||5)+'"></div>' +
+      '<div class="field" style="margin-bottom:8px;"><label>Default follow-up time</label><input type="time" id="calFuTime" value="'+esc(followupDefaultTime())+'">' +
+        '<div class="hint">Every new follow-up reminder starts at this time (in the timezone above), whether the event is in the morning, afternoon, evening or night. You can still change it on each reminder.</div></div>' +
       '<div class="hint" style="margin-bottom:10px;">Bookings open in your calendar on their own date and start time, ready for you to confirm. If you use more than one Google account, enter the one to add events to. If Google opens on today\'s date on your phone, switch to the classic link, or to the phone calendar file (best on iPhone). Use the test button to check.</div>' +
       '<div class="btnrow"><button class="btn ghost sm" onclick="testCalendar()">Test with tomorrow 7 PM</button><button class="btn ghost sm" onclick="saveCalendarSettings()">Save</button></div>' +
     '</div>';
@@ -4360,6 +4424,7 @@ function readCalendarSettings(){
     c.account = document.getElementById('calAccount').value.trim();
     c.timezone = document.getElementById('calTz').value || browserTz();
     c.defaultDurationHrs = clamp(Number(document.getElementById('calDur').value)||5, 1, 24);
+    var ft = document.getElementById('calFuTime').value; if(/^\d{2}:\d{2}$/.test(ft)) c.followupTime = ft;
   }
 }
 function saveCalendarSettings(){ readCalendarSettings(); saveData(); toast('Calendar settings saved'); }
