@@ -6,7 +6,7 @@
   var KEY = "rey-events-ui", OLD_KEY = "rey-events-theme";
   var MODES = { auto: "Auto", light: "Light", dark: "Dark" };
   var ACCENTS = {
-    purple: { label: "ReY purple", sw: "#5B3AA6" },
+    purple: { label: "Classic purple", sw: "#5B3AA6" },
     emerald: { label: "Emerald", sw: "#13a37f" },
     ocean: { label: "Ocean blue", sw: "#0e8fd0" },
     saffron: { label: "Saffron", sw: "#e8710a" },

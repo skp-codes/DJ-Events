@@ -15,6 +15,10 @@ var LOC_OTHER = '__other';
 var DEFAULT_EXPENSE_TYPES = ['Salary','Crew wages','Fuel','Food & refreshments','Equipment rental','Miscellaneous','Additional expenses'];
 var NEW_TYPE_CHIP = '+ New type';
 function browserTz(){ try{ return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata'; }catch(e){ return 'Asia/Kolkata'; } }
+// The app's own name. Each business's name (More → Business name) is used on cards and posters instead,
+// so nothing here is specific to one business.
+var APP_NAME = 'DJ Events Manager';
+function bizName(){ return (DB && DB.settings && String(DB.settings.businessName||'').trim()) || ((VIEW_USER||ME||{}).orgName||'').trim() || APP_NAME; }
 var CAL_METHODS = [
   {key:'google', label:'Google Calendar'},
   {key:'google-classic', label:'Google Calendar (classic link)'},
@@ -217,7 +221,7 @@ function defaultData(){
     settings: {
       expenseTypes: DEFAULT_EXPENSE_TYPES.slice(),
       calendar: {method:'google', account:'', timezone: browserTz(), defaultDurationHrs: 5, followupTime: '10:00'},
-      businessName: 'ReY Events Chennai', ownerName: '',
+      businessName: '', ownerName: '',
       equipmentTotalInvestment: 800000, equipmentCycleYears: 4, equipmentAlreadyRecovered: 0, equipmentAcquiredYear: 2015,
       transportTotalInvestment: 1100000, transportCycleYears: 7, transportAlreadyRecovered: 0, transportAcquiredYear: 2024,
       eventTypeAlloc: JSON.parse(JSON.stringify(DEFAULT_ALLOC)),
@@ -457,7 +461,7 @@ function flushSave(){
 function renderHeaderTitle(){
   var who = VIEW_USER || ME;
   var org = who && who.orgName ? String(who.orgName).trim() : '';
-  var title = org ? ('DJ Events - '+org) : ((DB && DB.settings.businessName) || 'ReY Events');
+  var title = org ? ('DJ Events - '+org) : ((DB && DB.settings.businessName) || APP_NAME);
   document.getElementById('topBusinessName').textContent = title;
   var sb = document.getElementById('sideBizName'); if(sb) sb.textContent = title;
   var ini = ME ? initials(ME.username) : '?';
@@ -830,6 +834,12 @@ function bootApp(){
     else { DB = seedSampleData(); DB.settings.ownerName = ME.username; isNew = true; saveData(); }
     LAST_USER_ID = ME.id;
     if(DB.settings.ui && window.AppTheme) AppTheme.apply(DB.settings.ui);
+    // Older versions saved "ReY Events Chennai" as every new account's business name. Clear it for accounts
+    // that aren't DJ Rey's, so their own business name (or DJ Events Manager) shows instead.
+    var owner = VIEW_USER || ME || {};
+    if(/^ReY Events( Chennai)?$/.test(DB.settings.businessName||'') && !/rey/i.test((owner.orgName||'')+' '+(owner.username||'')+' '+(owner.email||''))){
+      DB.settings.businessName = ''; saveData();
+    }
     hideAuth();
     renderHeaderTitle();
     updateClock();
@@ -1815,7 +1825,7 @@ function checkFollowupsDue(silent){
         notifiedIds[f.id]=true;
         try{
           var inq = DB.inquiries.find(function(i){return i.id===f.inquiryId;});
-          new Notification('Follow-up due: '+(inq?inq.name:'Inquiry'), {body: f.note||'Tap to open ReY Events Manager'});
+          new Notification('Follow-up due: '+(inq?inq.name:'Inquiry'), {body: f.note||'Tap to open '+APP_NAME});
         }catch(e){}
       });
     }
@@ -2541,9 +2551,9 @@ function icsText(ev){
   var t = calEventTimes(ev);
   function icsEsc(x){ return String(x||'').replace(/\\/g,'\\\\').replace(/\n/g,'\\n').replace(/([,;])/g,'\\$1'); }
   return [
-    'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//ReY Events Manager//EN','CALSCALE:GREGORIAN','METHOD:PUBLISH',
+    'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//DJ Events Manager//EN','CALSCALE:GREGORIAN','METHOD:PUBLISH',
     'BEGIN:VEVENT',
-    'UID:'+uid('EV')+'@rey-events',
+    'UID:'+uid('EV')+'@dj-events',
     'DTSTAMP:'+calUtc(new Date()),
     t.allDay ? 'DTSTART;VALUE=DATE:'+calDay(t.startDay) : 'DTSTART:'+calUtc(t.start),
     t.allDay ? 'DTEND;VALUE=DATE:'+calDay(t.endDay) : 'DTEND:'+calUtc(t.end),
@@ -2627,7 +2637,7 @@ function calLabel(){ var m = (DB.settings.calendar||{}).method; return m==='ics'
 // Follow-ups go into the calendar at 10:00 in the morning on the follow-up's date.
 function followupCalEvent(f, inquiryName){
   var tz = (DB.settings.calendar||{}).timezone || browserTz();
-  return {title:'Follow up: '+(inquiryName||'Inquiry'), details: f.note || 'Follow-up reminder from ReY Events Manager',
+  return {title:'Follow up: '+(inquiryName||'Inquiry'), details: f.note || 'Follow-up reminder from '+APP_NAME,
     date: dateInTz(new Date(f.dueAt), tz), startTime: timeInTz(new Date(f.dueAt), tz), endTime: timeInTz(new Date(new Date(f.dueAt).getTime()+30*60000), tz)};
 }
 
@@ -3193,9 +3203,9 @@ function longDate(d){ if(!d) return '—'; var dt = new Date(d+'T00:00:00'); ret
 var BIZ_CONTACTS = [
   {key:'businessPhone', label:'Phone', type:'tel', ph:'e.g. 98400 12345'},
   {key:'businessWhatsapp', label:'WhatsApp', type:'tel', ph:'Leave blank if same as phone'},
-  {key:'businessEmail', label:'Email', type:'email', ph:'e.g. bookings@reyevents.in'},
-  {key:'businessInstagram', label:'Instagram', type:'text', ph:'e.g. @reyevents_chennai'},
-  {key:'businessWebsite', label:'Website', type:'text', ph:'e.g. reyevents.in', mode:'url'}
+  {key:'businessEmail', label:'Email', type:'email', ph:'e.g. bookings@yourbusiness.in'},
+  {key:'businessInstagram', label:'Instagram', type:'text', ph:'e.g. @your_business'},
+  {key:'businessWebsite', label:'Website', type:'text', ph:'e.g. yourbusiness.in', mode:'url'}
 ];
 function bizContacts(){
   var st = DB.settings;
@@ -3299,7 +3309,7 @@ function cardAddable(b, st){
   return out;
 }
 function clientMessage(b, st){
-  var biz = DB.settings.businessName || 'ReY Events', P = clientParts(b, st);
+  var biz = bizName(), P = clientParts(b, st);
   var L = ['*'+biz+' – Booking confirmation*', '', 'Dear '+(b.name||'customer')+',', 'Thank you for booking with us. Here are your event details:', ''];
   P.rows.forEach(function(r){ L.push('*'+r[1]+':* '+r[2]); });
   if(P.res.length){ L.push('', '*Booked for you*'); P.res.forEach(function(r){ L.push('• '+r.group+': '+r.items.map(function(it){ return it.name; }).join(', ')); }); }
@@ -3317,7 +3327,7 @@ function clientMessage(b, st){
   return L.join('\n');
 }
 function clientCardHtml(b, st, editing){
-  var biz = DB.settings.businessName || 'ReY Events', P = clientParts(b, st);
+  var biz = bizName(), P = clientParts(b, st);
   var x = function(k, label){ return editing ? '<button class="cc-x" data-hide="'+k+'" aria-label="Remove '+esc(label)+'">✕</button>' : ''; };
   var paid = paidSoFarAll(b);
   return '<div class="cconf'+(editing?' editing':'')+'" id="clientCard">' +
@@ -3691,7 +3701,7 @@ function drawPoster(canvas, b, themeIdx, seed, photo){
     y += 38 + bl.v.length*50 + 22;
   });
   // footer
-  var biz = DB.settings.businessName || 'ReY Events', bph = DB.settings.businessPhone || '';
+  var biz = bizName(), bph = DB.settings.businessPhone || '';
   ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 14;
   ctx.fillStyle = '#ffffff'; ctx.font = '700 34px '+SORA; ctx.fillText(biz, W/2, H-78);
   drawPosterContacts(ctx, W, H-38, INTER);
@@ -4395,7 +4405,7 @@ function renderMore(){
       '<div class="linkrow" onclick="clearSampleData()"><span>Clear sample data</span><svg viewBox="0 0 24 24" fill="none"><path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +
       '<div class="linkrow" onclick="resetAppFromMore()" style="color:var(--bad)"><span>Erase all data &amp; reset</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>' +
     '</div>' +
-    '<div class="hint" style="text-align:center;">ReY Events Manager · data saved securely online</div>';
+    '<div class="hint" style="text-align:center;">'+APP_NAME+' · data saved securely online</div>';
   loadAdminCounts();
 }
 function calendarSettingsHtml(){
@@ -4431,7 +4441,7 @@ function saveCalendarSettings(){ readCalendarSettings(); saveData(); toast('Cale
 function testCalendar(){
   readCalendarSettings(); saveData();
   var d = new Date(); d.setDate(d.getDate()+1);
-  openCalendarEvent({title:'Test — ReY Events calendar link', details:'If this shows tomorrow at 7:00 PM, your calendar setup works. You can discard it.',
+  openCalendarEvent({title:'Test — '+APP_NAME+' calendar link', details:'If this shows tomorrow at 7:00 PM, your calendar setup works. You can discard it.',
     date: localDateTimeStr(d).slice(0,10), startTime:'19:00', endTime:'20:00'});
 }
 function capitalField(key, label, val){
@@ -4439,7 +4449,7 @@ function capitalField(key, label, val){
 }
 renderers.more = renderMore;
 function saveBizSettings(){
-  DB.settings.businessName = document.getElementById('sBizName').value.trim() || 'ReY Events';
+  DB.settings.businessName = document.getElementById('sBizName').value.trim();
   DB.settings.ownerName = document.getElementById('sOwnerName').value.trim();
   BIZ_CONTACTS.forEach(function(c){ DB.settings[c.key] = document.getElementById('sBiz_'+c.key).value.trim(); });
   saveData(); renderHeaderTitle(); toast('Saved');
@@ -4587,7 +4597,7 @@ function downloadAllUsersBackup(fmt){
 function exportDataBackup(){
   withDownloads(function(downloads){
     var payload = JSON.stringify({ kind:'reyevents-data-backup', version:1, exportedAt: nowIso(), data: DB }, null, 2);
-    var fname = 'ReYEvents-backup-'+todayStr()+'.json';
+    var fname = 'DJEvents-backup-'+todayStr()+'.json';
     downloads.save({filename: fname, data: payload}).then(function(){ toast('Backup saved'); }).catch(function(e){ toast('Could not save backup: '+(e&&e.code||'')); });
   });
 }
@@ -4669,7 +4679,7 @@ function exportExcelBackup(){
   var totalRevenue = activeBookings.reduce(function(sum,b){return sum+bookingNet(b);},0);
   var allCosts = spendTotals().total;
   var summaryRows = [
-    ['ReY Events Manager — data export', ''],
+    [APP_NAME+' — data export'+(DB.settings.businessName ? ' · '+DB.settings.businessName : ''), ''],
     ['Exported at', new Date().toLocaleString('en-IN')],
     ['Business name', s.businessName||''],
     ['Owner name', s.ownerName||''],
@@ -4776,7 +4786,7 @@ function exportExcelBackup(){
   withDownloads(function(downloads){
     var arr = XLSX.write(wb, {type:'array', bookType:'xlsx'});
     var blob = new Blob([arr], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
-    var fname = 'ReYEvents-export-'+todayStr()+'.xlsx';
+    var fname = 'DJEvents-export-'+todayStr()+'.xlsx';
     downloads.save({filename: fname, data: blob}).then(function(){ toast('Excel file saved'); })
       .catch(function(e){ toast('Could not save Excel file: '+(e&&e.code||'')); });
   });
@@ -4817,7 +4827,7 @@ function restoreFromExcelFile(file){
       var need = ['Inquiries','Follow-ups','Bookings','Payments','Resources','_Settings','_Alloc'];
       var missing = need.filter(function(n){return wb.SheetNames.indexOf(n)===-1;});
       if(missing.length){
-        toast('Not a ReY Events Excel export — missing sheet(s): '+missing.join(', '));
+        toast('Not a DJ Events Manager Excel export — missing sheet(s): '+missing.join(', '));
         return;
       }
       function rows(name){ return XLSX.utils.sheet_to_json(wb.Sheets[name], {defval:''}); }
@@ -4902,7 +4912,7 @@ function restoreFromExcelFile(file){
         createdAt: settingsMap.dbCreatedAt || nowIso(),
         inquiries: inquiries, followups: followups, bookings: bookings, resources: resources, expenses: expenses,
         settings: {
-          businessName: settingsMap.businessName || 'ReY Events', ownerName: settingsMap.ownerName || '',
+          businessName: settingsMap.businessName || '', ownerName: settingsMap.ownerName || '',
           equipmentTotalInvestment: Number(settingsMap.equipmentTotalInvestment)||800000,
           equipmentCycleYears: Number(settingsMap.equipmentCycleYears)||4,
           equipmentAcquiredYear: Number(settingsMap.equipmentAcquiredYear)||2015,
@@ -4929,7 +4939,7 @@ function restoreFromExcelFile(file){
           saveData(); toast('Data restored from Excel'); nav('dashboard');
         }
       });
-    }catch(e){ toast('That file could not be read as a ReY Events Excel export.'); console.error(e); }
+    }catch(e){ toast('That file could not be read as a DJ Events Manager Excel export.'); console.error(e); }
   };
   reader.readAsArrayBuffer(file);
 }

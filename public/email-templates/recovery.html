@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reset your password</title></head>
+<body style="margin:0;padding:0;background:#f4f1fa;font-family:Arial,Helvetica,sans-serif;color:#1f1a2e;">
+<!-- Netlify Identity email template for DJ Events Manager. Links point straight at https://dj-events.netlify.app so they work
+     even if Identity still has the project's original *.netlify.app address as its site URL.
+     If the app moves to a custom domain, change https://dj-events.netlify.app in these four files. -->
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f1fa;padding:24px 12px;">
+<tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:16px;overflow:hidden;">
+  <tr><td style="background:#5B3AA6;padding:22px 26px;color:#ffffff;">
+    <div style="font-size:12px;letter-spacing:2px;text-transform:uppercase;opacity:.85;">DJ Events Manager</div>
+    <div style="font-size:22px;font-weight:bold;margin-top:4px;">Reset your password</div>
+  </td></tr>
+  <tr><td style="padding:24px 26px;font-size:15px;line-height:1.55;">
+    <p style="margin:0 0 16px;">We received a request to reset the password for <b>{{ .Email }}</b> on DJ Events Manager.</p>
+    <table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 20px;"><tr><td style="background:#5B3AA6;border-radius:10px;">
+      <a href="https://dj-events.netlify.app/#recovery_token={{ .Token }}" style="display:inline-block;padding:13px 22px;color:#ffffff;text-decoration:none;font-weight:bold;font-size:15px;">Choose a new password</a>
+    </td></tr></table>
+    <p style="margin:0 0 6px;font-size:13px;color:#6b6380;">If the button doesn't work, copy this link into your browser:</p>
+    <p style="margin:0 0 18px;font-size:13px;word-break:break-all;"><a href="https://dj-events.netlify.app/#recovery_token={{ .Token }}" style="color:#5B3AA6;">https://dj-events.netlify.app/#recovery_token={{ .Token }}</a></p>
+    <p style="margin:0;font-size:13px;color:#6b6380;">This link is valid for 24 hours. If you didn’t ask to reset your password, you can ignore this email; your password stays the same.</p>
+  </td></tr>
+  <tr><td style="padding:14px 26px 22px;font-size:12px;color:#8a8399;border-top:1px solid #eee9f5;">
+    DJ Events Manager · inquiries, bookings and payments for DJ and event businesses · <a href="https://dj-events.netlify.app" style="color:#5B3AA6;">dj-events.netlify.app</a>
+  </td></tr>
+</table>
+</td></tr></table>
+</body></html>

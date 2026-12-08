@@ -1,7 +1,7 @@
 {
-  "name": "ReY Events Manager",
-  "short_name": "ReY Events",
-  "description": "Inquiry, booking, allocation and payment tracker for ReY Events Chennai.",
+  "name": "DJ Events Manager",
+  "short_name": "DJ Events",
+  "description": "Inquiries, bookings, allocation and payments for DJ and event businesses.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
